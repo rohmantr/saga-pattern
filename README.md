@@ -1,8 +1,8 @@
-# saga-pattern (Bendahara)
+# saga-pattern
 
 Go monorepo for an event-driven wallet/payment simulation: double-entry ledger, sagas, transactional outbox, and idempotent consumers across services.
 
-> **Disclaimer:** this is a learning/portfolio simulation. No real money, no bank or payment-provider integration, and no claim of compliance with payment or identity regulation. The hand-rolled auth service (TRD v2) is a teaching tool, not a production IdP.
+> **Disclaimer:** this is a learning/portfolio simulation. No real money, no bank or payment-provider integration, and no claim of compliance with payment or identity regulation. The hand-rolled auth service is a teaching tool, not a production IdP.
 
 ## Layout
 
