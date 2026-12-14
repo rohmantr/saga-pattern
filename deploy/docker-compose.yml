@@ -1,0 +1,53 @@
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:?POSTGRES_IMAGE is not set}
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is not set}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is not set}
+    ports:
+      - "${POSTGRES_PORT:?POSTGRES_PORT is not set}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  nats:
+    image: ${NATS_IMAGE:?NATS_IMAGE is not set}
+    command: ["-m", "8222", "--jetstream", "--store_dir", "/data"]
+    ports:
+      - "${NATS_PORT:?NATS_PORT is not set}:4222"
+      - "${NATS_HTTP_PORT:?NATS_HTTP_PORT is not set}:8222"
+    volumes:
+      - natsdata:/data
+
+  redis:
+    image: ${REDIS_IMAGE:?REDIS_IMAGE is not set}
+    ports:
+      - "${REDIS_PORT:?REDIS_PORT is not set}:6379"
+
+  minio:
+    image: ${MINIO_IMAGE:?MINIO_IMAGE is not set}
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER is not set}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is not set}
+    ports:
+      - "${MINIO_API_PORT:?MINIO_API_PORT is not set}:9000"
+      - "${MINIO_CONSOLE_PORT:?MINIO_CONSOLE_PORT is not set}:9001"
+    volumes:
+      - miniodata:/data
+
+  mailpit:
+    image: ${MAILPIT_IMAGE:?MAILPIT_IMAGE is not set}
+    ports:
+      - "${MAILPIT_SMTP_PORT:?MAILPIT_SMTP_PORT is not set}:1025"
+      - "${MAILPIT_UI_PORT:?MAILPIT_UI_PORT is not set}:8025"
+
+volumes:
+  pgdata:
+  natsdata:
+  miniodata:
