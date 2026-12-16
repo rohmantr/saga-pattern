@@ -125,7 +125,7 @@ WHERE account_id = $1
   AND ($3::timestamptz IS NULL OR created_at >= $3)
   AND ($4::timestamptz IS NULL OR created_at <= $4)
 ORDER BY id DESC
-LIMIT $5
+LIMIT $5::bigint
 `
 
 type ListEntriesParams struct {
@@ -133,7 +133,7 @@ type ListEntriesParams struct {
 	BeforeID  pgtype.Int8
 	FromTs    pgtype.Timestamptz
 	ToTs      pgtype.Timestamptz
-	PageLimit int32
+	PageLimit int64
 }
 
 func (q *Queries) ListEntries(ctx context.Context, arg ListEntriesParams) ([]LedgerEntry, error) {

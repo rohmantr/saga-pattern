@@ -34,4 +34,4 @@ WHERE account_id = $1
   AND (sqlc.narg('from_ts')::timestamptz IS NULL OR created_at >= sqlc.narg('from_ts'))
   AND (sqlc.narg('to_ts')::timestamptz IS NULL OR created_at <= sqlc.narg('to_ts'))
 ORDER BY id DESC
-LIMIT sqlc.arg('page_limit');
+LIMIT sqlc.arg('page_limit')::bigint;

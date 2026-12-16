@@ -25,8 +25,7 @@ func (s *Store) Account(ctx context.Context, id uuid.UUID) (domain.Account, erro
 func (s *Store) Entries(ctx context.Context, accountID uuid.UUID, q app.EntriesQuery) ([]domain.Entry, error) {
 	params := sqlc.ListEntriesParams{
 		AccountID: accountID,
-		//nolint:gosec // app.Entries validates 1..200 before calling the store
-		PageLimit: int32(q.Limit + 1),
+		PageLimit: int64(q.Limit + 1),
 	}
 	if q.BeforeID != nil {
 		params.BeforeID = pgtype.Int8{Int64: *q.BeforeID, Valid: true}
