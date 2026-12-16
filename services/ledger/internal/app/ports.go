@@ -1,0 +1,42 @@
+package app
+
+import (
+	"context"
+
+	"github.com/google/uuid"
+
+	"github.com/rohmantr/saga-pattern/pkg/money"
+	"github.com/rohmantr/saga-pattern/services/ledger/internal/domain"
+)
+
+// Tx is the unit of work the use cases run in; the postgres adapter owns the
+// transaction and its deadlock retry.
+type Tx interface {
+	InsertAccount(ctx context.Context, a domain.Account) error
+	AccountByOwner(ctx context.Context, ownerID uuid.UUID, currency domain.Currency) (domain.Account, error)
+
+	LockAccounts(ctx context.Context, ids []uuid.UUID) ([]domain.Account, error)
+	InsertTransaction(ctx context.Context, t domain.Transaction) (domain.Transaction, error)
+	InsertEntry(ctx context.Context, e domain.Entry) error
+	ApplyBalance(ctx context.Context, accountID uuid.UUID, balanceDelta, heldDelta money.Amount) error
+	TransactionByTransfer(ctx context.Context, transferID uuid.UUID, kind domain.TxKind) (domain.Transaction, error)
+
+	InsertHold(ctx context.Context, h domain.Hold) (domain.Hold, error)
+	LockHold(ctx context.Context, transferID uuid.UUID) (domain.Hold, error)
+	SetHoldStatus(ctx context.Context, holdID uuid.UUID, status domain.HoldStatus) error
+}
+
+type Store interface {
+	RunTx(ctx context.Context, fn func(Tx) error) error
+	Account(ctx context.Context, id uuid.UUID) (domain.Account, error)
+	Entries(ctx context.Context, accountID uuid.UUID, q EntriesQuery) ([]domain.Entry, error)
+}
+
+// HoldInput is one transfer's hold: sender wallet, receiver wallet, principal and fee.
+type HoldInput struct {
+	TransferID uuid.UUID
+	SenderID   uuid.UUID
+	ReceiverID uuid.UUID
+	Amount     money.Amount
+	Fee        money.Amount
+}

@@ -1,0 +1,147 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/rohmantr/saga-pattern/pkg/money"
+	"github.com/rohmantr/saga-pattern/services/ledger/internal/adapter/postgres/sqlc"
+	"github.com/rohmantr/saga-pattern/services/ledger/internal/domain"
+)
+
+type tx struct {
+	q *sqlc.Queries
+}
+
+func (t *tx) InsertAccount(ctx context.Context, a domain.Account) error {
+	return t.q.InsertAccount(ctx, sqlc.InsertAccountParams{
+		ID:       a.ID,
+		OwnerID:  a.OwnerID,
+		Type:     string(a.Type),
+		Currency: string(a.Currency),
+		Status:   string(a.Status),
+	})
+}
+
+func (t *tx) AccountByOwner(ctx context.Context, ownerID uuid.UUID, currency domain.Currency) (domain.Account, error) {
+	row, err := t.q.AccountByOwner(ctx, sqlc.AccountByOwnerParams{
+		OwnerID:  ownerID,
+		Currency: string(currency),
+	})
+	if noRows(err) {
+		return domain.Account{}, domain.ErrNotFound
+	}
+	if err != nil {
+		return domain.Account{}, err
+	}
+	return toAccount(row), nil
+}
+
+func (t *tx) LockAccounts(ctx context.Context, ids []uuid.UUID) ([]domain.Account, error) {
+	rows, err := t.q.LockAccounts(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	accounts := make([]domain.Account, 0, len(rows))
+	for _, row := range rows {
+		accounts = append(accounts, toAccount(row))
+	}
+	return accounts, nil
+}
+
+func (t *tx) InsertTransaction(ctx context.Context, in domain.Transaction) (domain.Transaction, error) {
+	row, err := t.q.InsertTransaction(ctx, sqlc.InsertTransactionParams{
+		ID:         in.ID,
+		TransferID: in.TransferID,
+		Kind:       string(in.Kind),
+	})
+	if isUniqueViolation(err) {
+		return domain.Transaction{}, domain.ErrConflict
+	}
+	if err != nil {
+		return domain.Transaction{}, err
+	}
+	return toTransaction(row), nil
+}
+
+func (t *tx) InsertEntry(ctx context.Context, e domain.Entry) error {
+	return t.q.InsertEntry(ctx, sqlc.InsertEntryParams{
+		TransactionID: e.TransactionID,
+		AccountID:     e.AccountID,
+		Direction:     string(e.Direction),
+		EntryAmount:   int64(e.Amount),
+		EntryRole:     string(e.Role),
+		BalanceAfter:  int64(e.BalanceAfter),
+	})
+}
+
+func (t *tx) ApplyBalance(ctx context.Context, accountID uuid.UUID, balanceDelta, heldDelta money.Amount) error {
+	return t.q.ApplyBalance(ctx, sqlc.ApplyBalanceParams{
+		ID:         accountID,
+		Balance:    int64(balanceDelta),
+		HeldAmount: int64(heldDelta),
+	})
+}
+
+func (t *tx) TransactionByTransfer(ctx context.Context, transferID uuid.UUID, kind domain.TxKind) (domain.Transaction, error) {
+	row, err := t.q.TransactionByTransfer(ctx, sqlc.TransactionByTransferParams{
+		TransferID: transferID,
+		Kind:       string(kind),
+	})
+	if noRows(err) {
+		return domain.Transaction{}, domain.ErrNotFound
+	}
+	if err != nil {
+		return domain.Transaction{}, err
+	}
+	out := toTransaction(row)
+	entries, err := t.q.EntriesByTransaction(ctx, out.ID)
+	if err != nil {
+		return domain.Transaction{}, err
+	}
+	for _, entry := range entries {
+		out.Entries = append(out.Entries, toEntry(entry))
+	}
+	return out, nil
+}
+
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+func (t *tx) InsertHold(ctx context.Context, h domain.Hold) (domain.Hold, error) {
+	row, err := t.q.InsertHold(ctx, sqlc.InsertHoldParams{
+		ID:         h.ID,
+		TransferID: h.TransferID,
+		AccountID:  h.AccountID,
+		HoldAmount: int64(h.Total()),
+		FeeAmount:  int64(h.FeeAmount),
+		ExpiresAt:  h.ExpiresAt,
+	})
+	if isUniqueViolation(err) {
+		return domain.Hold{}, domain.ErrConflict
+	}
+	if err != nil {
+		return domain.Hold{}, err
+	}
+	return toHold(row), nil
+}
+
+func (t *tx) LockHold(ctx context.Context, transferID uuid.UUID) (domain.Hold, error) {
+	row, err := t.q.LockHold(ctx, transferID)
+	if noRows(err) {
+		return domain.Hold{}, domain.ErrNotFound
+	}
+	if err != nil {
+		return domain.Hold{}, err
+	}
+	return toHold(row), nil
+}
+
+func (t *tx) SetHoldStatus(ctx context.Context, holdID uuid.UUID, status domain.HoldStatus) error {
+	return t.q.SetHoldStatus(ctx, sqlc.SetHoldStatusParams{ID: holdID, Status: string(status)})
+}
