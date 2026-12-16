@@ -2,23 +2,41 @@ package config
 
 import (
 	"fmt"
-	"os"
 	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/spf13/viper"
 )
 
+// env resolves configuration from the environment only (12-factor).
+var (
+	once sync.Once
+	env  *viper.Viper
+)
+
+func v() *viper.Viper {
+	once.Do(func() {
+		env = viper.New()
+		env.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+		env.AutomaticEnv()
+	})
+	return env
+}
+
 func String(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
+	if s := v().GetString(key); s != "" {
+		return s
 	}
 	return fallback
 }
 
 func Int(key string, fallback int) (int, error) {
-	v := os.Getenv(key)
-	if v == "" {
+	raw := v().GetString(key)
+	if raw == "" {
 		return fallback, nil
 	}
-	n, err := strconv.Atoi(v)
+	n, err := strconv.Atoi(raw)
 	if err != nil {
 		return 0, fmt.Errorf("config: %s: %w", key, err)
 	}
@@ -26,11 +44,11 @@ func Int(key string, fallback int) (int, error) {
 }
 
 func Bool(key string, fallback bool) (bool, error) {
-	v := os.Getenv(key)
-	if v == "" {
+	raw := v().GetString(key)
+	if raw == "" {
 		return fallback, nil
 	}
-	b, err := strconv.ParseBool(v)
+	b, err := strconv.ParseBool(raw)
 	if err != nil {
 		return false, fmt.Errorf("config: %s: %w", key, err)
 	}
