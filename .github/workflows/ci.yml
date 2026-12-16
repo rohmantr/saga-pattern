@@ -10,6 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -17,8 +19,16 @@ jobs:
         run: test -z "$(gofmt -l .)"
       - name: Vet
         run: go vet ./...
+      - name: Build
+        run: go build ./...
       - name: Test
         run: go test -race -coverprofile=coverage.out ./...
+      - name: Reject float money
+        run: |
+          if grep -rnE '\bfloat(32|64)\b' --include='*.go' pkg/money services; then
+            echo "money values must use money.Amount (int64), not float32/float64" >&2
+            exit 1
+          fi
       - name: Lint
         run: |
           go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
@@ -27,3 +37,17 @@ jobs:
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
           govulncheck ./...
+      - name: Security scan
+        run: |
+          go install github.com/securego/gosec/v2/cmd/gosec@latest
+          gosec -quiet ./...
+      - name: Secret scan
+        run: |
+          go install github.com/zricethezav/gitleaks/v8@latest
+          gitleaks detect --source . --redact --no-banner
+      - name: Setup buf
+        if: hashFiles('buf.yaml') != ''
+        uses: bufbuild/buf-setup-action@v1
+      - name: Buf lint
+        if: hashFiles('buf.yaml') != ''
+        run: buf lint

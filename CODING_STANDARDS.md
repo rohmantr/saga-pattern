@@ -12,8 +12,9 @@ Where they disagree, the TRD wins; record any deliberate deviation in an ADR.
   `internal/adapter/{http,postgres,nats}`, `internal/config`. Dependencies point inward.
 - `pkg/` holds shared libraries that are stable and minimal. Code moves into
   `pkg/` only when a second real consumer exists.
-- Configuration comes from the environment (12-factor). No hardcoded deployment
-  values in the repo; a missing required value fails the run with a clear error.
+- Configuration comes from the environment (12-factor) through `pkg/config`
+  (viper, env-only, no config files). No hardcoded deployment values in the
+  repo; a missing required value fails the run with a clear error.
 - Database per service. No cross-service joins or foreign keys. UUIDv7 IDs,
   `TIMESTAMPTZ` in UTC, money as `BIGINT`.
 
@@ -39,6 +40,8 @@ Where they disagree, the TRD wins; record any deliberate deviation in an ADR.
   business logic (NFR-INT-06, ADR-006).
 - Arithmetic uses the overflow-checked operations (`Add`, `Sub`); fee math is
   integer-only with documented half-up rounding (FR-FEE-02).
+- Across the API boundary money is a JSON string (`"15000"`), never a JSON
+  number, so clients never parse it as a float (ADR-006).
 
 ## Logging, audit, secrets
 
