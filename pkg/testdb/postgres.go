@@ -15,8 +15,6 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
-
-	"github.com/rohmantr/saga-pattern/services/ledger/migrations"
 )
 
 var (
@@ -27,10 +25,11 @@ var (
 )
 
 // Pool returns a migrated schema pool; every test gets its own schema.
-func Pool(t testing.TB) *pgxpool.Pool {
+// migrate applies the caller's service migrations to the new schema.
+func Pool(t testing.TB, migrate func(databaseURL string) error) *pgxpool.Pool {
 	t.Helper()
 	pool, dsn := Schema(t)
-	if err := migrations.Up(dsn); err != nil {
+	if err := migrate(dsn); err != nil {
 		t.Fatalf("testdb: migrate: %v", err)
 	}
 	return pool
@@ -70,9 +69,9 @@ func container(t testing.TB) string {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		c, err := tcpostgres.Run(ctx, "postgres:19-alpine",
-			tcpostgres.WithDatabase("ledger"),
-			tcpostgres.WithUsername("bendahara"),
-			tcpostgres.WithPassword("bendahara"),
+			tcpostgres.WithDatabase("testdb"),
+			tcpostgres.WithUsername("testdb"),
+			tcpostgres.WithPassword("testdb"),
 			testcontainers.WithWaitStrategy(
 				wait.ForLog("database system is ready to accept connections").
 					WithOccurrence(2).

@@ -8,7 +8,7 @@ import (
 	"github.com/golang-migrate/migrate/v4"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/rohmantr/saga-pattern/services/ledger/internal/testdb"
+	"github.com/rohmantr/saga-pattern/pkg/testdb"
 	"github.com/rohmantr/saga-pattern/services/ledger/migrations"
 )
 
