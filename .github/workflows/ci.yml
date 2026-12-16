@@ -21,6 +21,16 @@ jobs:
         run: go vet ./...
       - name: Build
         run: go build ./...
+      - name: Verify sqlc generated code (ledger + transfer)
+        run: |
+          make sqlc
+          git diff --exit-code
+          untracked=$(git status --porcelain -- services/ledger/internal/adapter/postgres/sqlc services/transfer/internal/adapter/postgres/sqlc)
+          if [ -n "$untracked" ]; then
+            echo "sqlc produced untracked generated files:" >&2
+            echo "$untracked" >&2
+            exit 1
+          fi
       - name: Test
         run: go test -race -coverprofile=coverage.out ./...
       - name: Reject float money

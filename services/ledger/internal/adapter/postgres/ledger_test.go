@@ -11,15 +11,16 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rohmantr/saga-pattern/pkg/money"
+	"github.com/rohmantr/saga-pattern/pkg/testdb"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/adapter/postgres"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/app"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/domain"
-	"github.com/rohmantr/saga-pattern/services/ledger/internal/testdb"
+	"github.com/rohmantr/saga-pattern/services/ledger/migrations"
 )
 
 func TestTopUp(t *testing.T) {
 	ctx := context.Background()
-	pool := testdb.Pool(t)
+	pool := testdb.Pool(t, migrations.Up)
 	svc := app.New(postgres.New(pool), time.Minute)
 	acc := mustCreateAccount(t, svc)
 	op := newID(t)
@@ -57,7 +58,7 @@ func TestTopUp(t *testing.T) {
 
 func TestTopUpConcurrentSameOperation(t *testing.T) {
 	ctx := context.Background()
-	pool := testdb.Pool(t)
+	pool := testdb.Pool(t, migrations.Up)
 	svc := app.New(postgres.New(pool), time.Minute)
 	acc := mustCreateAccount(t, svc)
 	op := newID(t)
@@ -92,7 +93,7 @@ func TestTopUpConcurrentSameOperation(t *testing.T) {
 
 func TestLedgerAppendOnly(t *testing.T) {
 	ctx := context.Background()
-	pool := testdb.Pool(t)
+	pool := testdb.Pool(t, migrations.Up)
 	svc := app.New(postgres.New(pool), time.Minute)
 	acc := mustCreateAccount(t, svc)
 	if _, err := svc.TopUp(ctx, newID(t), acc.ID, 5_000); err != nil {
@@ -112,7 +113,7 @@ func TestLedgerAppendOnly(t *testing.T) {
 
 func TestUnbalancedTransactionRejected(t *testing.T) {
 	ctx := context.Background()
-	pool := testdb.Pool(t)
+	pool := testdb.Pool(t, migrations.Up)
 	svc := app.New(postgres.New(pool), time.Minute)
 	acc := mustCreateAccount(t, svc)
 
@@ -138,7 +139,7 @@ func TestUnbalancedTransactionRejected(t *testing.T) {
 
 func TestBalancesEqualEntries(t *testing.T) {
 	ctx := context.Background()
-	pool := testdb.Pool(t)
+	pool := testdb.Pool(t, migrations.Up)
 	svc := app.New(postgres.New(pool), time.Minute)
 
 	accounts := []domain.Account{mustCreateAccount(t, svc), mustCreateAccount(t, svc), mustCreateAccount(t, svc)}

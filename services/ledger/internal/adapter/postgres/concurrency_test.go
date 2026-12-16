@@ -12,16 +12,17 @@ import (
 	"pgregory.net/rapid"
 
 	"github.com/rohmantr/saga-pattern/pkg/money"
+	"github.com/rohmantr/saga-pattern/pkg/testdb"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/adapter/postgres"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/app"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/domain"
-	"github.com/rohmantr/saga-pattern/services/ledger/internal/testdb"
+	"github.com/rohmantr/saga-pattern/services/ledger/migrations"
 )
 
 // T-03: 100 goroutines compete for a balance that only funds one transfer.
 func TestConcurrentHoldSingleWinner(t *testing.T) {
 	ctx := context.Background()
-	pool := testdb.Pool(t)
+	pool := testdb.Pool(t, migrations.Up)
 	svc := app.New(postgres.New(pool), time.Minute)
 	sender := mustCreateAccount(t, svc)
 	receiver := mustCreateAccount(t, svc)
@@ -65,7 +66,7 @@ func TestConcurrentHoldSingleWinner(t *testing.T) {
 // unrecoverable deadlocks.
 func TestBidirectionalTransfersNoDeadlock(t *testing.T) {
 	ctx := context.Background()
-	pool := testdb.Pool(t)
+	pool := testdb.Pool(t, migrations.Up)
 	svc := app.New(postgres.New(pool), time.Minute)
 	a := mustCreateAccount(t, svc)
 	b := mustCreateAccount(t, svc)
@@ -103,7 +104,7 @@ func TestBidirectionalTransfersNoDeadlock(t *testing.T) {
 
 func TestPropertyInvariants(t *testing.T) {
 	ctx := context.Background()
-	pool := testdb.Pool(t)
+	pool := testdb.Pool(t, migrations.Up)
 	svc := app.New(postgres.New(pool), time.Minute)
 
 	rapid.Check(t, func(t *rapid.T) {

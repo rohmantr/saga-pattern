@@ -31,6 +31,7 @@ fmt:
 tidy:
 	go mod tidy
 
-sqlc: ## Regenerate ledger sqlc code (pinned version)
+sqlc: ## Regenerate ledger and transfer sqlc code (pinned version)
 	@go install github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VERSION)
 	@cd services/ledger && $$(go env GOPATH)/bin/sqlc generate
+	@cd services/transfer && $$(go env GOPATH)/bin/sqlc generate

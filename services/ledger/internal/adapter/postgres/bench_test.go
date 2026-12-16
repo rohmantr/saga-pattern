@@ -7,14 +7,15 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/rohmantr/saga-pattern/pkg/testdb"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/adapter/postgres"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/app"
-	"github.com/rohmantr/saga-pattern/services/ledger/internal/testdb"
+	"github.com/rohmantr/saga-pattern/services/ledger/migrations"
 )
 
 func BenchmarkTopUp(b *testing.B) {
 	ctx := context.Background()
-	svc := app.New(postgres.New(testdb.Pool(b)), time.Minute)
+	svc := app.New(postgres.New(testdb.Pool(b, migrations.Up)), time.Minute)
 	acc := mustCreateAccount(b, svc)
 	b.ResetTimer()
 	for range b.N {
@@ -26,7 +27,7 @@ func BenchmarkTopUp(b *testing.B) {
 
 func BenchmarkHoldCapture(b *testing.B) {
 	ctx := context.Background()
-	svc := app.New(postgres.New(testdb.Pool(b)), time.Minute)
+	svc := app.New(postgres.New(testdb.Pool(b, migrations.Up)), time.Minute)
 	sender := mustCreateAccount(b, svc)
 	receiver := mustCreateAccount(b, svc)
 	topUp(b, svc, sender.ID, 10_000_000)
