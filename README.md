@@ -10,7 +10,7 @@ Go monorepo for an event-driven wallet/payment simulation: double-entry ledger, 
 
 ```
 pkg/        shared libraries (money, logger, config, errorsx, httpx)
-services/   one service per directory (empty until its milestone; see TRD)
+services/   one service per directory (ledger has code; others land per TRD milestone)
 proto/      event and gRPC schemas (buf)
 deploy/     docker-compose for local infrastructure (see deploy/README.md)
 test/       e2e, load (k6), chaos suites
@@ -29,6 +29,7 @@ Specs and architecture decisions live in the vault, not the repo: TRD v1 (Tier 1
 | `make test` | `go test -race ./...` |
 | `make lint` | golangci-lint when installed, else `go vet` |
 | `make fmt` / `make tidy` | gofmt / go mod tidy |
+| `make sqlc` | Regenerate ledger query code with pinned sqlc |
 
 Tier 2 infra (MinIO, Mailpit) uses the `tier2` profile: `docker compose -f deploy/docker-compose.yml --env-file .env --profile tier2 up -d`.
 
@@ -39,3 +40,27 @@ Every host-facing deployment value — image tags, host ports, credentials — c
 `make up` copies `.env.example` to `.env` on first run; edit `.env` to change anything. Defaults: Postgres 19, NATS 4222 (HTTP 8222), Redis 6379, MinIO 9000 (console 9001), Mailpit SMTP 1025 (UI 8025). Credentials are throwaway local values, and `.env` is gitignored.
 
 Postgres creates one database per service on first start (see [`deploy/README.md`](deploy/README.md)). Mock SMTP uses Mailpit instead of the TRD's MailHog: MailHog is unmaintained and amd64-only, while Mailpit speaks the same SMTP (1025) and UI (8025) endpoints.
+
+## Ledger service
+
+`services/ledger` runs migrations on startup (`migrations/`, embedded via golang-migrate), then serves
+`/healthz` and `/readyz`. Configuration (see `.env.example`):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DATABASE_URL` | required | `ledger` database DSN |
+| `HTTP_ADDR` | `:8081` | listen address |
+| `APP_ENV` | `dev` | `dev` enables the dev identity header (M1 query API) |
+| `LOG_LEVEL` | `info` | slog level |
+| `HOLD_TTL` | `120s` | hold lifetime, must be within (0, 10m] |
+
+Generated query code lives in `services/ledger/internal/adapter/postgres/sqlc`; edit SQL under
+`queries/` and run `make sqlc`. CI fails when generated code is stale.
+
+M1 serves a read-only API (identity is the dev-only `X-Dev-Account-ID` header; missing → 401,
+another owner's account → 404):
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `/v1/accounts/{id}` | balance, held_amount, available |
+| `GET` | `/v1/accounts/{id}/entries` | `limit` 1..200 (default 50), `cursor`, `from`/`to` RFC3339 |

@@ -1,7 +1,9 @@
 COMPOSE := docker compose -f deploy/docker-compose.yml --env-file .env
 TIER2 := $(COMPOSE) --profile tier2
 
-.PHONY: up down reset test lint fmt tidy
+SQLC_VERSION := v1.31.1
+
+.PHONY: up down reset test lint fmt tidy sqlc
 
 .env:
 	cp .env.example .env
@@ -28,3 +30,7 @@ fmt:
 
 tidy:
 	go mod tidy
+
+sqlc: ## Regenerate ledger sqlc code (pinned version)
+	@go install github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VERSION)
+	@cd services/ledger && $$(go env GOPATH)/bin/sqlc generate
