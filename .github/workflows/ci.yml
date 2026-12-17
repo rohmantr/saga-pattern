@@ -63,4 +63,9 @@ jobs:
         run: buf lint
       - name: Buf breaking
         if: hashFiles('buf.yaml') != '' && github.event_name == 'pull_request'
-        run: buf breaking --against ".git#branch=origin/dev"
+        run: |
+          if git cat-file -e origin/dev:buf.yaml 2>/dev/null; then
+            buf breaking --against ".git#branch=origin/dev"
+          else
+            echo "origin/dev has no buf.yaml; skipping breaking check"
+          fi
