@@ -29,7 +29,8 @@ Specs and architecture decisions live in the vault, not the repo: TRD v1 (Tier 1
 | `make test` | `go test -race ./...` |
 | `make lint` | golangci-lint when installed, else `go vet` |
 | `make fmt` / `make tidy` | gofmt / go mod tidy |
-| `make sqlc` | Regenerate ledger query code with pinned sqlc |
+| `make sqlc` | Regenerate ledger and transfer query code with pinned sqlc |
+| `make proto` | Regenerate protobuf event code with buf |
 
 Tier 2 infra (MinIO, Mailpit) uses the `tier2` profile: `docker compose -f deploy/docker-compose.yml --env-file .env --profile tier2 up -d`.
 
@@ -64,3 +65,17 @@ another owner's account → 404):
 |---|---|---|
 | `GET` | `/v1/accounts/{id}` | balance, held_amount, available |
 | `GET` | `/v1/accounts/{id}/entries` | `limit` 1..200 (default 50), `cursor`, `from`/`to` RFC3339 |
+
+## Transfer service and saga (M3)
+
+`services/transfer` (port 8082) creates transfers and orchestrates the saga. `POST /v1/transfers`
+requires `Idempotency-Key`, answers `202` with a `PENDING` transfer, and writes `transfer.initiated`
+to its outbox in the same transaction. `services/ledger` consumes `ledger.hold.requested` and
+`ledger.capture.requested`, moves the money, and publishes `ledger.funds.held` /
+`ledger.transfer.captured`. A polling relay publishes outbox rows with `Nats-Msg-Id = event_id`;
+consumers record `(consumer, event_id)` before committing, so duplicate deliveries are harmless.
+
+In `APP_ENV=dev` a bundled risk-stub auto-approves `transfer.initiated`, so the happy path runs
+without risk-service. NATS is optional: leave `NATS_URL` empty and the HTTP API still works while
+the relay/consumers stay idle. See `services/transfer/README.md` for the state machine, event table,
+and configuration. `ledger.entries.posted`, outbox cleanup, and NATS ACLs are later milestones.

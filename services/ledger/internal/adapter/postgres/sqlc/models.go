@@ -56,3 +56,20 @@ type LedgerTransaction struct {
 	TraceID     pgtype.Text
 	CreatedAt   time.Time
 }
+
+type Outbox struct {
+	ID            uuid.UUID
+	AggregateType string
+	AggregateID   uuid.UUID
+	Subject       string
+	Payload       []byte
+	Headers       []byte
+	CreatedAt     time.Time
+	PublishedAt   pgtype.Timestamptz
+}
+
+type ProcessedEvent struct {
+	Consumer    string
+	EventID     uuid.UUID
+	ProcessedAt time.Time
+}

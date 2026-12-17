@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/rohmantr/saga-pattern/pkg/audit"
 	"github.com/rohmantr/saga-pattern/pkg/money"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/domain"
 )
@@ -40,7 +41,17 @@ func (s *Service) TopUp(ctx context.Context, operationID, accountID uuid.UUID, a
 				{accountID: domain.BankClearingID, direction: domain.Debit, amount: amount, role: domain.RoleTopup},
 				{accountID: accountID, direction: domain.Credit, amount: amount, role: domain.RoleTopup},
 			}, nil)
-			return err
+			if err != nil {
+				return err
+			}
+			return (audit.Emitter{Producer: ledgerProducer}).Emit(ctx, tx, audit.Record{
+				ActorType:    audit.ActorService,
+				Action:       "ledger.topup",
+				ResourceType: "account",
+				ResourceID:   accountID.String(),
+				Outcome:      audit.OutcomeSuccess,
+				Metadata:     map[string]string{"operation_id": operationID.String()},
+			})
 		})
 		if err == nil {
 			return out, nil

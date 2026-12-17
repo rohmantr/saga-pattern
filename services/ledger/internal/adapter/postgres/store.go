@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/rohmantr/saga-pattern/pkg/idempotency"
+	"github.com/rohmantr/saga-pattern/pkg/outbox"
+	"github.com/rohmantr/saga-pattern/services/ledger/internal/adapter/postgres/sqlc"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/app"
 )
 
@@ -55,5 +59,62 @@ func retryable(err error) bool {
 
 func noRows(err error) bool { return errors.Is(err, pgx.ErrNoRows) }
 
+func (s *Store) RunIdempotentTx(ctx context.Context, fn func(app.Tx) error) error {
+	return s.RunTx(ctx, fn)
+}
+
+func (s *Store) RunRelayTx(ctx context.Context, fn func(outbox.RelayTx) error) error {
+	var err error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		err = s.runRelayTx(ctx, fn)
+		if err == nil || !retryable(err) || attempt == maxAttempts {
+			return err
+		}
+		if waitErr := sleepBackoff(ctx, attempt); waitErr != nil {
+			return waitErr
+		}
+	}
+	return err
+}
+
+func (s *Store) runRelayTx(ctx context.Context, fn func(outbox.RelayTx) error) error {
+	pgxTx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = pgxTx.Rollback(context.WithoutCancel(ctx)) }()
+
+	if err := fn(&relayTx{q: newQueries(pgxTx)}); err != nil {
+		return err
+	}
+	return pgxTx.Commit(ctx)
+}
+
+type relayTx struct {
+	q *sqlc.Queries
+}
+
+func (r *relayTx) ClaimUnpublished(ctx context.Context, limit int) ([]outbox.Event, error) {
+	rows, err := r.q.ClaimUnpublishedOutbox(ctx, int64(limit))
+	if err != nil {
+		return nil, err
+	}
+	events := make([]outbox.Event, 0, len(rows))
+	for _, row := range rows {
+		ev, err := toOutboxEvent(row)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, ev)
+	}
+	return events, nil
+}
+
+func (r *relayTx) MarkPublished(ctx context.Context, id uuid.UUID) error {
+	return r.q.MarkOutboxPublished(ctx, id)
+}
+
 var _ app.Store = (*Store)(nil)
 var _ app.Tx = (*tx)(nil)
+var _ outbox.Store = (*Store)(nil)
+var _ idempotency.Store[app.Tx] = (*Store)(nil)

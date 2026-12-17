@@ -3,7 +3,7 @@ TIER2 := $(COMPOSE) --profile tier2
 
 SQLC_VERSION := v1.31.1
 
-.PHONY: up down reset test lint fmt tidy sqlc
+.PHONY: up down reset test lint fmt tidy sqlc proto
 
 .env:
 	cp .env.example .env
@@ -35,3 +35,6 @@ sqlc: ## Regenerate ledger and transfer sqlc code (pinned version)
 	@go install github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VERSION)
 	@cd services/ledger && $$(go env GOPATH)/bin/sqlc generate
 	@cd services/transfer && $$(go env GOPATH)/bin/sqlc generate
+
+proto: ## Regenerate protobuf Go code with buf
+	PATH="$$(go env GOPATH)/bin:$$PATH" buf generate

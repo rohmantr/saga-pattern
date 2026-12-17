@@ -16,6 +16,14 @@ func TestLoadDefaults(t *testing.T) {
 	t.Setenv("TRANSFER_DEADLINE", "")
 	t.Setenv("IDEMPOTENCY_TTL", "")
 	t.Setenv("IDEMPOTENCY_CLEANUP_INTERVAL", "")
+	t.Setenv("NATS_URL", "")
+	t.Setenv("OUTBOX_POLL_INTERVAL", "")
+	t.Setenv("OUTBOX_BATCH_SIZE", "")
+	t.Setenv("RISK_STUB_ENABLED", "")
+	t.Setenv("JETSTREAM_MAX_DELIVER", "")
+	t.Setenv("JETSTREAM_ACK_WAIT", "")
+	t.Setenv("JETSTREAM_MAX_ACK_PENDING", "")
+	t.Setenv("JETSTREAM_DEDUP_WINDOW", "")
 	cfg, err := config.Load()
 	if err != nil {
 		t.Fatalf("load: %v", err)
@@ -31,6 +39,29 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.IdempotencyCleanupInterval != 10*time.Minute {
 		t.Errorf("cleanup interval = %s, want 10m", cfg.IdempotencyCleanupInterval)
+	}
+	if !cfg.RiskStubEnabled {
+		t.Error("RiskStubEnabled = false in dev, want true")
+	}
+	if cfg.Outbox.PollInterval != 100*time.Millisecond || cfg.Outbox.BatchSize != 100 {
+		t.Errorf("outbox defaults = %+v", cfg.Outbox)
+	}
+}
+
+func TestLoadRiskStubRejectedOutsideDevOrStub(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://localhost:5432/transfer")
+	t.Setenv("APP_ENV", "production")
+	t.Setenv("RISK_STUB_ENABLED", "true")
+	if _, err := config.Load(); err == nil {
+		t.Fatal("expected error enabling risk stub in production")
+	}
+	t.Setenv("RISK_STUB_ENABLED", "")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("production default load: %v", err)
+	}
+	if cfg.RiskStubEnabled {
+		t.Error("RiskStubEnabled = true in production, want false")
 	}
 }
 

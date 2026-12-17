@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/rohmantr/saga-pattern/pkg/config"
+	"github.com/rohmantr/saga-pattern/pkg/eventbus"
+	"github.com/rohmantr/saga-pattern/pkg/outbox"
 )
 
 const maxHoldTTL = 10 * time.Minute
@@ -16,6 +18,8 @@ type Config struct {
 	AppEnv      string
 	LogLevel    string
 	HoldTTL     time.Duration
+	EventBus    eventbus.Config
+	Outbox      outbox.Config
 }
 
 func Load() (Config, error) {
@@ -36,5 +40,17 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("config: HOLD_TTL must be within (0, %s]", maxHoldTTL)
 	}
 	cfg.HoldTTL = ttl
+
+	ebCfg, err := eventbus.LoadConfig()
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.EventBus = ebCfg
+
+	obCfg, err := outbox.LoadConfig()
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.Outbox = obCfg
 	return cfg, nil
 }

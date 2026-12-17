@@ -61,7 +61,7 @@ func (q *Queries) AccountByOwner(ctx context.Context, arg AccountByOwnerParams) 
 	return i, err
 }
 
-const insertAccount = `-- name: InsertAccount :exec
+const insertAccount = `-- name: InsertAccount :execrows
 INSERT INTO accounts (id, owner_id, type, currency, status)
 VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT DO NOTHING
@@ -75,13 +75,16 @@ type InsertAccountParams struct {
 	Status   string
 }
 
-func (q *Queries) InsertAccount(ctx context.Context, arg InsertAccountParams) error {
-	_, err := q.db.Exec(ctx, insertAccount,
+func (q *Queries) InsertAccount(ctx context.Context, arg InsertAccountParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertAccount,
 		arg.ID,
 		arg.OwnerID,
 		arg.Type,
 		arg.Currency,
 		arg.Status,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

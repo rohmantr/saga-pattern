@@ -1,4 +1,4 @@
--- name: InsertAccount :exec
+-- name: InsertAccount :execrows
 INSERT INTO accounts (id, owner_id, type, currency, status)
 VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT DO NOTHING;

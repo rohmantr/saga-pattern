@@ -2,10 +2,12 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/rohmantr/saga-pattern/pkg/outbox"
 	"github.com/rohmantr/saga-pattern/services/transfer/internal/adapter/postgres/sqlc"
 	"github.com/rohmantr/saga-pattern/services/transfer/internal/domain"
 )
@@ -91,4 +93,64 @@ func (t *tx) InsertStatusChange(ctx context.Context, c domain.StatusChange) erro
 		ToStatus:   string(c.ToStatus),
 		Reason:     reason,
 	})
+}
+
+func (t *tx) InsertOutbox(ctx context.Context, e outbox.Event) error {
+	headers := []byte("{}")
+	if len(e.Headers) > 0 {
+		raw, err := json.Marshal(e.Headers)
+		if err != nil {
+			return err
+		}
+		headers = raw
+	}
+	return t.q.InsertOutbox(ctx, sqlc.InsertOutboxParams{
+		ID:            e.ID,
+		AggregateType: e.AggregateType,
+		AggregateID:   e.AggregateID,
+		Subject:       e.Subject,
+		Payload:       e.Payload,
+		Headers:       headers,
+		CreatedAt:     e.CreatedAt,
+	})
+}
+
+func (t *tx) InsertProcessedEvent(ctx context.Context, consumer string, eventID uuid.UUID) (bool, error) {
+	rows, err := t.q.InsertProcessedEvent(ctx, sqlc.InsertProcessedEventParams{
+		Consumer: consumer,
+		EventID:  eventID,
+	})
+	if err != nil {
+		return false, err
+	}
+	return rows > 0, nil
+}
+
+func (t *tx) LockTransfer(ctx context.Context, id uuid.UUID) (domain.Transfer, error) {
+	row, err := t.q.LockTransfer(ctx, id)
+	if noRows(err) {
+		return domain.Transfer{}, domain.ErrNotFound
+	}
+	if err != nil {
+		return domain.Transfer{}, err
+	}
+	return toTransfer(row), nil
+}
+
+func (t *tx) UpdateTransferStatus(ctx context.Context, id uuid.UUID, expectedVersion int64, expectedStatus, nextStatus domain.Status, failureReason *string) (bool, error) {
+	var reason pgtype.Text
+	if failureReason != nil {
+		reason = pgtype.Text{String: *failureReason, Valid: true}
+	}
+	rows, err := t.q.UpdateTransferStatus(ctx, sqlc.UpdateTransferStatusParams{
+		ID:              id,
+		ExpectedVersion: expectedVersion,
+		ExpectedStatus:  string(expectedStatus),
+		NextStatus:      string(nextStatus),
+		FailureReason:   reason,
+	})
+	if err != nil {
+		return false, err
+	}
+	return rows > 0, nil
 }

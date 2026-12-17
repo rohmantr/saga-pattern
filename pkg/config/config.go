@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/spf13/viper"
 )
@@ -53,4 +54,16 @@ func Bool(key string, fallback bool) (bool, error) {
 		return false, fmt.Errorf("config: %s: %w", key, err)
 	}
 	return b, nil
+}
+
+func Duration(key string, fallback time.Duration) (time.Duration, error) {
+	raw := v().GetString(key)
+	if raw == "" {
+		return fallback, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("config: %s: %w", key, err)
+	}
+	return d, nil
 }

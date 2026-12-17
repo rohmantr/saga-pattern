@@ -50,7 +50,7 @@ jobs:
       - name: Security scan
         run: |
           go install github.com/securego/gosec/v2/cmd/gosec@latest
-          gosec -quiet ./...
+          gosec -quiet -exclude-generated ./...
       - name: Secret scan
         run: |
           go install github.com/zricethezav/gitleaks/v8@latest
@@ -61,3 +61,6 @@ jobs:
       - name: Buf lint
         if: hashFiles('buf.yaml') != ''
         run: buf lint
+      - name: Buf breaking
+        if: hashFiles('buf.yaml') != '' && github.event_name == 'pull_request'
+        run: buf breaking --against ".git#branch=origin/dev"

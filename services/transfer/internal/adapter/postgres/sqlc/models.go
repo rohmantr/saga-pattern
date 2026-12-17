@@ -22,6 +22,23 @@ type IdempotencyKey struct {
 	ExpiresAt      time.Time
 }
 
+type Outbox struct {
+	ID            uuid.UUID
+	AggregateType string
+	AggregateID   uuid.UUID
+	Subject       string
+	Payload       []byte
+	Headers       []byte
+	CreatedAt     time.Time
+	PublishedAt   pgtype.Timestamptz
+}
+
+type ProcessedEvent struct {
+	Consumer    string
+	EventID     uuid.UUID
+	ProcessedAt time.Time
+}
+
 type Transfer struct {
 	ID                uuid.UUID
 	UserID            uuid.UUID
@@ -36,6 +53,8 @@ type Transfer struct {
 	DeadlineAt        time.Time
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
+	Version           int64
+	FailureReason     pgtype.Text
 }
 
 type TransferStatusHistory struct {

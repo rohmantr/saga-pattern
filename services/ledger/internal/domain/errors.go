@@ -14,6 +14,7 @@ var (
 	ErrCurrencyMismatch  = errors.New("ledger: currency mismatch")
 	ErrSelfTransfer      = errors.New("ledger: sender and receiver are the same account")
 	ErrAccountNotActive  = errors.New("ledger: account is not active")
+	ErrUnauthorizedOwner = errors.New("ledger: sender account does not belong to owner")
 	ErrInsufficientFunds = errors.New("ledger: insufficient available balance")
 	ErrHoldNotFound      = errors.New("ledger: hold not found")
 	ErrHoldReleased      = errors.New("ledger: hold already released")

@@ -12,4 +12,5 @@ var (
 	ErrInvalidPage          = errors.New("transfer: page limit must be within 1..200")
 	ErrIdempotencyKeyReused = errors.New("transfer: idempotency key reused with another payload")
 	ErrRequestInProgress    = errors.New("transfer: idempotency key is recorded without a response")
+	ErrVersionConflict      = errors.New("transfer: concurrent status update")
 )
