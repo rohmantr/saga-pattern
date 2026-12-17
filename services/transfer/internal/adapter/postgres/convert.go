@@ -1,11 +1,14 @@
 package postgres
 
 import (
+	"encoding/json"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/rohmantr/saga-pattern/pkg/money"
+	"github.com/rohmantr/saga-pattern/pkg/outbox"
 	"github.com/rohmantr/saga-pattern/services/transfer/internal/adapter/postgres/sqlc"
 	"github.com/rohmantr/saga-pattern/services/transfer/internal/domain"
 )
@@ -32,12 +35,32 @@ func toTransfer(t sqlc.Transfer) domain.Transfer {
 		Currency:          domain.Currency(t.Currency),
 		FeeAmount:         money.Amount(t.FeeAmount),
 		Status:            domain.Status(t.Status),
+		FailureReason:     fromText(t.FailureReason),
+		Version:           t.Version,
 		Note:              fromText(t.Note),
 		TraceID:           t.TraceID.String,
 		DeadlineAt:        t.DeadlineAt,
 		CreatedAt:         t.CreatedAt,
 		UpdatedAt:         t.UpdatedAt,
 	}
+}
+
+func toOutboxEvent(row sqlc.ClaimUnpublishedOutboxRow) (outbox.Event, error) {
+	var headers map[string]string
+	if len(row.Headers) > 0 {
+		if err := json.Unmarshal(row.Headers, &headers); err != nil {
+			return outbox.Event{}, err
+		}
+	}
+	return outbox.Event{
+		ID:            row.ID,
+		AggregateType: row.AggregateType,
+		AggregateID:   row.AggregateID,
+		Subject:       row.Subject,
+		Payload:       row.Payload,
+		Headers:       headers,
+		CreatedAt:     row.CreatedAt,
+	}, nil
 }
 
 func toIdempotencyRecord(r sqlc.IdempotencyKey) domain.IdempotencyRecord {

@@ -4,16 +4,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/rohmantr/saga-pattern/pkg/eventbus"
 	"github.com/rohmantr/saga-pattern/pkg/httpx"
+	"github.com/rohmantr/saga-pattern/pkg/idempotency"
 	"github.com/rohmantr/saga-pattern/pkg/logger"
+	"github.com/rohmantr/saga-pattern/pkg/outbox"
 	"github.com/rohmantr/saga-pattern/services/transfer/internal/adapter/httpapi"
 	"github.com/rohmantr/saga-pattern/services/transfer/internal/adapter/postgres"
 	"github.com/rohmantr/saga-pattern/services/transfer/internal/app"
@@ -54,6 +60,63 @@ func run() error {
 
 	store := postgres.New(pool)
 	svc := app.New(store, cfg.TransferDeadline, cfg.IdempotencyTTL)
+
+	nc, err := eventbus.Connect(ctx, cfg.EventBus.NATSURL)
+	if err != nil {
+		return err
+	}
+	if nc != nil {
+		defer nc.Close()
+	}
+	js, err := eventbus.JetStream(nc)
+	if err != nil {
+		return err
+	}
+
+	var relay *outbox.Relay
+	var consumerWG sync.WaitGroup
+	if js != nil {
+		if err := eventbus.EnsureStreams(ctx, js, cfg.EventBus); err != nil {
+			return err
+		}
+		relay = outbox.NewRelay(store, cfg.Outbox, func(cctx context.Context, ev outbox.Event) error {
+			return eventbus.PublishRaw(cctx, js, ev.Subject, ev.ID.String(), ev.Payload, ev.Headers)
+		})
+		relay.Start(ctx)
+
+		sagaHandler := svc.SagaHandler(log)
+		if err := startConsumer(ctx, &consumerWG, js, cfg.EventBus, log, eventbus.ConsumerConfig{
+			Stream:         eventbus.StreamRisk,
+			Durable:        "transfer-saga-risk",
+			FilterSubjects: []string{eventbus.SubjectRiskApproved, eventbus.SubjectRiskRejected},
+		}, store, sagaHandler); err != nil {
+			return err
+		}
+		if err := startConsumer(ctx, &consumerWG, js, cfg.EventBus, log, eventbus.ConsumerConfig{
+			Stream:  eventbus.StreamLedger,
+			Durable: "transfer-saga-ledger",
+			FilterSubjects: []string{
+				eventbus.SubjectLedgerFundsHeld,
+				eventbus.SubjectLedgerHoldFailed,
+				eventbus.SubjectLedgerTransferCaptured,
+				eventbus.SubjectLedgerCaptureFailed,
+			},
+		}, store, sagaHandler); err != nil {
+			return err
+		}
+		if cfg.RiskStubEnabled {
+			if err := startConsumer(ctx, &consumerWG, js, cfg.EventBus, log, eventbus.ConsumerConfig{
+				Stream:        eventbus.StreamTransfer,
+				Durable:       "risk-stub",
+				FilterSubject: eventbus.SubjectTransferInitiated,
+			}, store, app.RiskStubHandler()); err != nil {
+				return err
+			}
+		}
+	} else {
+		log.Info("nats disabled; outbox relay and saga consumers inactive")
+	}
+
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
 		Handler:           httpapi.New(svc, cfg.AppEnv, pool.Ping),
@@ -80,7 +143,9 @@ func run() error {
 	log.Info("transfer listening", "addr", cfg.HTTPAddr, "env", cfg.AppEnv,
 		"deadline", cfg.TransferDeadline.String(),
 		"idempotency_ttl", cfg.IdempotencyTTL.String(),
-		"cleanup_interval", cfg.IdempotencyCleanupInterval.String())
+		"cleanup_interval", cfg.IdempotencyCleanupInterval.String(),
+		"nats_enabled", js != nil,
+		"risk_stub", cfg.RiskStubEnabled)
 
 	var serveFailure error
 	select {
@@ -93,8 +158,45 @@ func run() error {
 	shutdownErr := httpx.Shutdown(srv, 0)
 	stop()
 	<-cleanupDone
+	if relay != nil {
+		relay.Stop()
+	}
+	consumerWG.Wait()
 	if serveFailure != nil {
 		return serveFailure
 	}
 	return shutdownErr
+}
+
+func startConsumer(
+	ctx context.Context,
+	wg *sync.WaitGroup,
+	js jetstream.JetStream,
+	ebCfg eventbus.Config,
+	log *slog.Logger,
+	cc eventbus.ConsumerConfig,
+	store idempotency.Store[app.Tx],
+	handler idempotency.Handler[app.Tx],
+) error {
+	cc.MaxDeliver = ebCfg.MaxDeliver
+	cc.AckWait = ebCfg.AckWait
+	cc.MaxAckPending = ebCfg.MaxAckPending
+	cc.BackOff = ebCfg.BackOff
+	cons, err := eventbus.EnsureConsumer(ctx, js, cc)
+	if err != nil {
+		return err
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if err := eventbus.Consume(ctx, cons, func(cctx context.Context, msg jetstream.Msg) {
+			res := idempotency.HandleMsg(cctx, js, store, cc.Durable, ebCfg, msg, handler)
+			if res.Err != nil {
+				log.Error("consumer message failed", "consumer", cc.Durable, "subject", msg.Subject(), "poison", res.Poison, "error", res.Err)
+			}
+		}); err != nil {
+			log.Error("consumer stopped", "consumer", cc.Durable, "error", err)
+		}
+	}()
+	return nil
 }

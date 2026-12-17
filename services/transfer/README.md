@@ -1,8 +1,8 @@
 # transfer-service
 
-`transferd` — create a transfer and read it back: detail, status history, and
-the caller's list. M2 builds the API surface and persistence; the saga that
-moves money runs in M3.
+`transferd` — create a transfer, read it back, and orchestrate the saga that
+moves the money. The HTTP API is M2; the event backbone and happy-path saga are
+M3.
 
 ## Endpoints
 
@@ -34,20 +34,39 @@ retry with the same key and hash replays the stored status and body with
 `Idempotent-Replayed: true`, whatever the transfer's current status is. The
 same key with a different hash is `422 IDEMPOTENCY_KEY_REUSED`.
 
-The key row, transfer, initial history, and stored response commit in one
-transaction (ADR-011), so a failure leaves neither a key without a transfer
-nor a transfer without a key. A key row without a stored response is the
-`409 REQUEST_IN_PROGRESS` guard with `Retry-After: 1`; normal requests never
-produce it, and the test creates it directly as a fixture. Keys expire after
-`IDEMPOTENCY_TTL`; an in-process job deletes expired keys every
-`IDEMPOTENCY_CLEANUP_INTERVAL` in batches of at most 1000, and a cleaned key
-behaves like a brand new key on reuse.
+The key row, transfer, initial history, `transfer.initiated` outbox event, and
+stored response commit in one transaction (ADR-011), so a failure leaves
+neither a key without a transfer nor a transfer without a key. A key row
+without a stored response is the `409 REQUEST_IN_PROGRESS` guard with
+`Retry-After: 1`; normal requests never produce it, and the test creates it
+directly as a fixture.
 
-Until M3's saga runs, every transfer stays `PENDING` after creation —
-deliberate, documented M2 behavior, not a defect.
+## Saga (M3)
 
-Also known and recorded in the spec: sender account ownership is not verified
-in M2 because `transfer_db` has no account data; the gap closes in M3.
+Transfers move `PENDING → RISK_APPROVED → FUNDS_HELD → COMPLETED | FAILED`.
+`transferd` writes every state change and its outgoing event to the `outbox`
+table in the same transaction; a polling relay publishes with `Nats-Msg-Id =
+event_id`, so a crash between commit and publish retries the publish.
+
+| Event | Consumer | Effect |
+|---|---|---|
+| `transfer.initiated.v1` | risk-stub (dev/stub) | auto-approves with `risk.approved.v1` |
+| `risk.approved.v1` | transfer saga | `RISK_APPROVED`, emits `ledger.hold.requested.v1` |
+| `ledger.funds.held.v1` | transfer saga | `FUNDS_HELD`, emits `ledger.capture.requested.v1` |
+| `ledger.transfer.captured.v1` | transfer saga | `COMPLETED`, emits `transfer.completed.v1` |
+
+`RISK_STUB_ENABLED` defaults to true only when `APP_ENV` is `dev` or `stub`;
+enabling it in any other environment fails startup. It is a stub, not a risk
+engine — `TODO(BND-022)` removes it in M5.
+
+Consumers are idempotent: `(consumer, event_id)` is checked and recorded in
+the same transaction as the business effect, so duplicate deliveries (T-06)
+change nothing. Status updates use optimistic locking on `version` + `status`;
+a changed row is re-evaluated instead of silently ignored.
+
+Every transfer status change and ledger operation also writes an
+`audit.record.v1` event to the same outbox (stub until M10). Audit events
+accumulate in the `AUDIT` stream until audit-service exists.
 
 ## Configuration
 
@@ -60,10 +79,22 @@ in M2 because `transfer_db` has no account data; the gap closes in M3.
 | `TRANSFER_DEADLINE` | `60s` | must be in `(0, 10m]` |
 | `IDEMPOTENCY_TTL` | `24h` | how long a key is retained; must be > 0 |
 | `IDEMPOTENCY_CLEANUP_INTERVAL` | `10m` | expired-key cleanup period; must be > 0 |
+| `NATS_URL` | — | empty disables the relay and consumers (degraded mode) |
+| `OUTBOX_POLL_INTERVAL` | `100ms` | relay poll period, must be > 0 |
+| `OUTBOX_BATCH_SIZE` | `100` | relay batch size, must be > 0 |
+| `JETSTREAM_MAX_DELIVER` | `5` | per-command delivery attempts before DLQ |
+| `JETSTREAM_ACK_WAIT` | `30s` | consumer ack wait |
+| `JETSTREAM_MAX_ACK_PENDING` | `100` | per-consumer in-flight cap |
+| `JETSTREAM_DEDUP_WINDOW` | `5m` | JetStream duplicate window |
+| `RISK_STUB_ENABLED` | `true` in dev/stub | auto-approve risk; rejected elsewhere |
+
+`ledger.entries.posted` is deferred to M11. Outbox and `processed_events`
+cleanup is deferred to M4/M6. NATS ACLs are deferred to M7/M8.
 
 ## Development
 
 ```sh
-make sqlc     # regenerates ledger and transfer sqlc code
-make test     # go test -race ./...
+make proto   # regenerates protobuf code (buf)
+make sqlc    # regenerates ledger and transfer sqlc code
+make test    # go test -race ./...
 ```

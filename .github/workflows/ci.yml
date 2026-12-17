@@ -21,6 +21,16 @@ jobs:
         run: go vet ./...
       - name: Build
         run: go build ./...
+      - name: Verify sqlc generated code (ledger + transfer)
+        run: |
+          make sqlc
+          git diff --exit-code
+          untracked=$(git status --porcelain -- services/ledger/internal/adapter/postgres/sqlc services/transfer/internal/adapter/postgres/sqlc)
+          if [ -n "$untracked" ]; then
+            echo "sqlc produced untracked generated files:" >&2
+            echo "$untracked" >&2
+            exit 1
+          fi
       - name: Test
         run: go test -race -coverprofile=coverage.out ./...
       - name: Reject float money
@@ -40,7 +50,7 @@ jobs:
       - name: Security scan
         run: |
           go install github.com/securego/gosec/v2/cmd/gosec@latest
-          gosec -quiet ./...
+          gosec -quiet -exclude-generated ./...
       - name: Secret scan
         run: |
           go install github.com/zricethezav/gitleaks/v8@latest
@@ -51,3 +61,11 @@ jobs:
       - name: Buf lint
         if: hashFiles('buf.yaml') != ''
         run: buf lint
+      - name: Buf breaking
+        if: hashFiles('buf.yaml') != '' && github.event_name == 'pull_request'
+        run: |
+          if git cat-file -e origin/dev:buf.yaml 2>/dev/null; then
+            buf breaking --against ".git#branch=origin/dev"
+          else
+            echo "origin/dev has no buf.yaml; skipping breaking check"
+          fi

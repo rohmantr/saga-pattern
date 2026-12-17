@@ -31,6 +31,8 @@ type Transfer struct {
 	Currency          Currency
 	FeeAmount         money.Amount
 	Status            Status
+	FailureReason     *string
+	Version           int64
 	Note              *string
 	TraceID           string
 	DeadlineAt        time.Time

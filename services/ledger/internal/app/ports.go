@@ -5,14 +5,17 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/rohmantr/saga-pattern/pkg/idempotency"
 	"github.com/rohmantr/saga-pattern/pkg/money"
+	"github.com/rohmantr/saga-pattern/pkg/outbox"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/domain"
 )
 
 // Tx is the unit of work the use cases run in; the postgres adapter owns the
 // transaction and its deadlock retry.
 type Tx interface {
-	InsertAccount(ctx context.Context, a domain.Account) error
+	idempotency.Tx
+	InsertAccount(ctx context.Context, a domain.Account) (bool, error)
 	AccountByOwner(ctx context.Context, ownerID uuid.UUID, currency domain.Currency) (domain.Account, error)
 
 	LockAccounts(ctx context.Context, ids []uuid.UUID) ([]domain.Account, error)
@@ -27,6 +30,8 @@ type Tx interface {
 }
 
 type Store interface {
+	idempotency.Store[Tx]
+	outbox.Store
 	RunTx(ctx context.Context, fn func(Tx) error) error
 	Account(ctx context.Context, id uuid.UUID) (domain.Account, error)
 	Entries(ctx context.Context, accountID uuid.UUID, q EntriesQuery) ([]domain.Entry, error)
@@ -37,6 +42,7 @@ type HoldInput struct {
 	TransferID uuid.UUID
 	SenderID   uuid.UUID
 	ReceiverID uuid.UUID
+	OwnerID    uuid.UUID
 	Amount     money.Amount
 	Fee        money.Amount
 }

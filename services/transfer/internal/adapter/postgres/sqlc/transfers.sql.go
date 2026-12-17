@@ -38,7 +38,7 @@ func (q *Queries) InsertStatusChange(ctx context.Context, arg InsertStatusChange
 const insertTransfer = `-- name: InsertTransfer :one
 INSERT INTO transfers (id, user_id, sender_account_id, receiver_account_id, amount, currency, status, note, trace_id, deadline_at, created_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-RETURNING id, user_id, sender_account_id, receiver_account_id, amount, currency, fee_amount, status, note, trace_id, deadline_at, created_at, updated_at
+RETURNING id, user_id, sender_account_id, receiver_account_id, amount, currency, fee_amount, status, note, trace_id, deadline_at, created_at, updated_at, version, failure_reason
 `
 
 type InsertTransferParams struct {
@@ -84,6 +84,8 @@ func (q *Queries) InsertTransfer(ctx context.Context, arg InsertTransferParams) 
 		&i.DeadlineAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
+		&i.FailureReason,
 	)
 	return i, err
 }
@@ -120,7 +122,7 @@ func (q *Queries) ListStatusHistory(ctx context.Context, transferID uuid.UUID) (
 }
 
 const listTransfers = `-- name: ListTransfers :many
-SELECT id, user_id, sender_account_id, receiver_account_id, amount, currency, fee_amount, status, note, trace_id, deadline_at, created_at, updated_at FROM transfers
+SELECT id, user_id, sender_account_id, receiver_account_id, amount, currency, fee_amount, status, note, trace_id, deadline_at, created_at, updated_at, version, failure_reason FROM transfers
 WHERE user_id = $1
   AND ($2::uuid IS NULL OR id < $2)
 ORDER BY id DESC
@@ -156,6 +158,8 @@ func (q *Queries) ListTransfers(ctx context.Context, arg ListTransfersParams) ([
 			&i.DeadlineAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Version,
+			&i.FailureReason,
 		); err != nil {
 			return nil, err
 		}
@@ -167,8 +171,35 @@ func (q *Queries) ListTransfers(ctx context.Context, arg ListTransfersParams) ([
 	return items, nil
 }
 
+const lockTransfer = `-- name: LockTransfer :one
+SELECT id, user_id, sender_account_id, receiver_account_id, amount, currency, fee_amount, status, note, trace_id, deadline_at, created_at, updated_at, version, failure_reason FROM transfers WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockTransfer(ctx context.Context, id uuid.UUID) (Transfer, error) {
+	row := q.db.QueryRow(ctx, lockTransfer, id)
+	var i Transfer
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.SenderAccountID,
+		&i.ReceiverAccountID,
+		&i.Amount,
+		&i.Currency,
+		&i.FeeAmount,
+		&i.Status,
+		&i.Note,
+		&i.TraceID,
+		&i.DeadlineAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Version,
+		&i.FailureReason,
+	)
+	return i, err
+}
+
 const transferByID = `-- name: TransferByID :one
-SELECT id, user_id, sender_account_id, receiver_account_id, amount, currency, fee_amount, status, note, trace_id, deadline_at, created_at, updated_at FROM transfers WHERE id = $1
+SELECT id, user_id, sender_account_id, receiver_account_id, amount, currency, fee_amount, status, note, trace_id, deadline_at, created_at, updated_at, version, failure_reason FROM transfers WHERE id = $1
 `
 
 func (q *Queries) TransferByID(ctx context.Context, id uuid.UUID) (Transfer, error) {
@@ -188,6 +219,41 @@ func (q *Queries) TransferByID(ctx context.Context, id uuid.UUID) (Transfer, err
 		&i.DeadlineAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
+		&i.FailureReason,
 	)
 	return i, err
+}
+
+const updateTransferStatus = `-- name: UpdateTransferStatus :execrows
+UPDATE transfers
+SET status = $1,
+    failure_reason = $2,
+    version = version + 1,
+    updated_at = now()
+WHERE id = $3
+  AND version = $4
+  AND status = $5
+`
+
+type UpdateTransferStatusParams struct {
+	NextStatus      string
+	FailureReason   pgtype.Text
+	ID              uuid.UUID
+	ExpectedVersion int64
+	ExpectedStatus  string
+}
+
+func (q *Queries) UpdateTransferStatus(ctx context.Context, arg UpdateTransferStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateTransferStatus,
+		arg.NextStatus,
+		arg.FailureReason,
+		arg.ID,
+		arg.ExpectedVersion,
+		arg.ExpectedStatus,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

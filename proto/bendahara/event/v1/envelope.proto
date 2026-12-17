@@ -1,0 +1,21 @@
+syntax = "proto3";
+
+package bendahara.event.v1;
+
+option go_package = "github.com/rohmantr/saga-pattern/pkg/eventbus/pb";
+
+// Envelope standar untuk seluruh event antar layanan (TRD v1 Bab 10.1).
+// Subject NATS: payflow.<domain>.<event>.v<major>.
+message EventEnvelope {
+  string event_id = 1;            // kunci deduplikasi; juga Nats-Msg-Id
+  string event_type = 2;          // mis. transfer.initiated.v1
+  int32 version = 3;              // versi skema payload
+  string occurred_at = 4;         // RFC3339 UTC
+  string producer = 5;            // nama layanan pemroduksi
+  string aggregate_id = 6;        // id agregat bisnis (transfer_id dst.)
+  string correlation_id = 7;      // mengikat event dalam satu transfer
+  string causation_id = 8;        // event_id yang memicu event ini
+  string trace_id = 9;            // W3C trace context
+  bytes payload = 10;             // payload typed sesuai event_type
+  string payload_type = 11;       // tipe payload untuk deserialisasi
+}

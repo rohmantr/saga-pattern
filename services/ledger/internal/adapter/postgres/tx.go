@@ -2,12 +2,14 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/rohmantr/saga-pattern/pkg/money"
+	"github.com/rohmantr/saga-pattern/pkg/outbox"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/adapter/postgres/sqlc"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/domain"
 )
@@ -16,14 +18,18 @@ type tx struct {
 	q *sqlc.Queries
 }
 
-func (t *tx) InsertAccount(ctx context.Context, a domain.Account) error {
-	return t.q.InsertAccount(ctx, sqlc.InsertAccountParams{
+func (t *tx) InsertAccount(ctx context.Context, a domain.Account) (bool, error) {
+	rows, err := t.q.InsertAccount(ctx, sqlc.InsertAccountParams{
 		ID:       a.ID,
 		OwnerID:  a.OwnerID,
 		Type:     string(a.Type),
 		Currency: string(a.Currency),
 		Status:   string(a.Status),
 	})
+	if err != nil {
+		return false, err
+	}
+	return rows > 0, nil
 }
 
 func (t *tx) AccountByOwner(ctx context.Context, ownerID uuid.UUID, currency domain.Currency) (domain.Account, error) {
@@ -144,4 +150,35 @@ func (t *tx) LockHold(ctx context.Context, transferID uuid.UUID) (domain.Hold, e
 
 func (t *tx) SetHoldStatus(ctx context.Context, holdID uuid.UUID, status domain.HoldStatus) error {
 	return t.q.SetHoldStatus(ctx, sqlc.SetHoldStatusParams{ID: holdID, Status: string(status)})
+}
+
+func (t *tx) InsertOutbox(ctx context.Context, e outbox.Event) error {
+	headers := []byte("{}")
+	if len(e.Headers) > 0 {
+		raw, err := json.Marshal(e.Headers)
+		if err != nil {
+			return err
+		}
+		headers = raw
+	}
+	return t.q.InsertOutbox(ctx, sqlc.InsertOutboxParams{
+		ID:            e.ID,
+		AggregateType: e.AggregateType,
+		AggregateID:   e.AggregateID,
+		Subject:       e.Subject,
+		Payload:       e.Payload,
+		Headers:       headers,
+		CreatedAt:     e.CreatedAt,
+	})
+}
+
+func (t *tx) InsertProcessedEvent(ctx context.Context, consumer string, eventID uuid.UUID) (bool, error) {
+	rows, err := t.q.InsertProcessedEvent(ctx, sqlc.InsertProcessedEventParams{
+		Consumer: consumer,
+		EventID:  eventID,
+	})
+	if err != nil {
+		return false, err
+	}
+	return rows > 0, nil
 }

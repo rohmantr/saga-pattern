@@ -24,7 +24,7 @@ func TestMigrateUpDown(t *testing.T) {
 	if err := m.Up(); err != nil {
 		t.Fatalf("up: %v", err)
 	}
-	for _, table := range []string{"transfers", "transfer_status_history", "idempotency_keys"} {
+	for _, table := range []string{"transfers", "transfer_status_history", "idempotency_keys", "outbox", "processed_events"} {
 		if !tableExists(t, pool, table) {
 			t.Errorf("table %s missing after up", table)
 		}
@@ -65,6 +65,12 @@ func TestMigrateUpDown(t *testing.T) {
 	if !indexExists(t, pool, "idx_idempotency_expires") {
 		t.Error("idempotency cleanup index missing")
 	}
+	if !indexExists(t, pool, "idx_outbox_unpublished") {
+		t.Error("outbox unpublished index missing")
+	}
+	if !indexExists(t, pool, "idx_outbox_aggregate") {
+		t.Error("outbox aggregate index missing")
+	}
 
 	if err := insertFixture(t, pool); err != nil {
 		t.Fatalf("fixture: %v", err)
@@ -91,7 +97,7 @@ func TestMigrateUpDown(t *testing.T) {
 	if err := m.Down(); err != nil {
 		t.Fatalf("down: %v", err)
 	}
-	for _, table := range []string{"transfers", "transfer_status_history", "idempotency_keys"} {
+	for _, table := range []string{"transfers", "transfer_status_history", "idempotency_keys", "outbox", "processed_events"} {
 		if tableExists(t, pool, table) {
 			t.Errorf("table %s still present after down", table)
 		}

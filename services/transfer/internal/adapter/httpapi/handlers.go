@@ -40,14 +40,15 @@ type links struct {
 }
 
 type transferResponse struct {
-	ID         uuid.UUID    `json:"id"`
-	Status     string       `json:"status"`
-	Amount     money.Amount `json:"amount"`
-	Currency   string       `json:"currency"`
-	Note       *string      `json:"note,omitempty"`
-	CreatedAt  time.Time    `json:"created_at"`
-	DeadlineAt time.Time    `json:"deadline_at"`
-	Links      links        `json:"links"`
+	ID            uuid.UUID    `json:"id"`
+	Status        string       `json:"status"`
+	FailureReason *string      `json:"failure_reason,omitempty"`
+	Amount        money.Amount `json:"amount"`
+	Currency      string       `json:"currency"`
+	Note          *string      `json:"note,omitempty"`
+	CreatedAt     time.Time    `json:"created_at"`
+	DeadlineAt    time.Time    `json:"deadline_at"`
+	Links         links        `json:"links"`
 }
 
 type listResponse struct {
@@ -286,14 +287,15 @@ func transferPath(id uuid.UUID) string { return "/v1/transfers/" + id.String() }
 
 func transferBody(tr domain.Transfer, withHistory bool) transferResponse {
 	body := transferResponse{
-		ID:         tr.ID,
-		Status:     string(tr.Status),
-		Amount:     tr.Amount,
-		Currency:   string(tr.Currency),
-		Note:       tr.Note,
-		CreatedAt:  tr.CreatedAt,
-		DeadlineAt: tr.DeadlineAt,
-		Links:      links{Self: transferPath(tr.ID)},
+		ID:            tr.ID,
+		Status:        string(tr.Status),
+		FailureReason: tr.FailureReason,
+		Amount:        tr.Amount,
+		Currency:      string(tr.Currency),
+		Note:          tr.Note,
+		CreatedAt:     tr.CreatedAt,
+		DeadlineAt:    tr.DeadlineAt,
+		Links:         links{Self: transferPath(tr.ID)},
 	}
 	if withHistory {
 		body.Links.History = transferPath(tr.ID) + "/history"

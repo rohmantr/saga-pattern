@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/rohmantr/saga-pattern/pkg/audit"
 	"github.com/rohmantr/saga-pattern/services/transfer/internal/domain"
 )
 
@@ -96,6 +97,21 @@ func (s *Service) Create(ctx context.Context, in domain.CreateInput, encode Enco
 		if err := tx.InsertStatusChange(ctx, domain.StatusChange{
 			TransferID: created.ID,
 			ToStatus:   domain.StatusPending,
+		}); err != nil {
+			return err
+		}
+		if err := writeTransferInitiated(ctx, tx, created); err != nil {
+			return err
+		}
+		if err := (audit.Emitter{Producer: "transfer-service"}).Emit(ctx, tx, audit.Record{
+			ActorType:    audit.ActorUser,
+			ActorID:      created.UserID,
+			Action:       "transfer.create",
+			ResourceType: "transfer",
+			ResourceID:   created.ID.String(),
+			Outcome:      audit.OutcomeSuccess,
+			TraceID:      created.TraceID,
+			Metadata:     map[string]string{"currency": string(created.Currency)},
 		}); err != nil {
 			return err
 		}
