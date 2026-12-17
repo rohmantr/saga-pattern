@@ -12,15 +12,16 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rohmantr/saga-pattern/pkg/money"
+	"github.com/rohmantr/saga-pattern/pkg/testdb"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/adapter/postgres"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/app"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/domain"
-	"github.com/rohmantr/saga-pattern/services/ledger/internal/testdb"
+	"github.com/rohmantr/saga-pattern/services/ledger/migrations"
 )
 
 func TestHoldCaptureWithFee(t *testing.T) {
 	ctx := context.Background()
-	pool := testdb.Pool(t)
+	pool := testdb.Pool(t, migrations.Up)
 	svc := app.New(postgres.New(pool), time.Minute)
 	sender := mustCreateAccount(t, svc)
 	receiver := mustCreateAccount(t, svc)
@@ -74,7 +75,7 @@ func TestHoldCaptureWithFee(t *testing.T) {
 
 func TestHoldCaptureWithoutFee(t *testing.T) {
 	ctx := context.Background()
-	pool := testdb.Pool(t)
+	pool := testdb.Pool(t, migrations.Up)
 	svc := app.New(postgres.New(pool), time.Minute)
 	sender := mustCreateAccount(t, svc)
 	receiver := mustCreateAccount(t, svc)
@@ -99,7 +100,7 @@ func TestHoldCaptureWithoutFee(t *testing.T) {
 
 func TestHoldInsufficientFundsLeavesStateIntact(t *testing.T) {
 	ctx := context.Background()
-	pool := testdb.Pool(t)
+	pool := testdb.Pool(t, migrations.Up)
 	svc := app.New(postgres.New(pool), time.Minute)
 	sender := mustCreateAccount(t, svc)
 	receiver := mustCreateAccount(t, svc)
@@ -118,7 +119,7 @@ func TestHoldInsufficientFundsLeavesStateIntact(t *testing.T) {
 
 func TestHoldIdempotent(t *testing.T) {
 	ctx := context.Background()
-	pool := testdb.Pool(t)
+	pool := testdb.Pool(t, migrations.Up)
 	svc := app.New(postgres.New(pool), time.Minute)
 	sender := mustCreateAccount(t, svc)
 	receiver := mustCreateAccount(t, svc)
@@ -144,7 +145,7 @@ func TestHoldIdempotent(t *testing.T) {
 
 func TestHoldConcurrentSameTransfer(t *testing.T) {
 	ctx := context.Background()
-	pool := testdb.Pool(t)
+	pool := testdb.Pool(t, migrations.Up)
 	svc := app.New(postgres.New(pool), time.Minute)
 	sender := mustCreateAccount(t, svc)
 	receiver := mustCreateAccount(t, svc)
@@ -178,7 +179,7 @@ func TestHoldConcurrentSameTransfer(t *testing.T) {
 
 func TestReleaseAndCaptureStateRules(t *testing.T) {
 	ctx := context.Background()
-	pool := testdb.Pool(t)
+	pool := testdb.Pool(t, migrations.Up)
 	svc := app.New(postgres.New(pool), time.Minute)
 	sender := mustCreateAccount(t, svc)
 	receiver := mustCreateAccount(t, svc)
@@ -217,7 +218,7 @@ func TestReleaseAndCaptureStateRules(t *testing.T) {
 
 func TestHeldMatchesHeldHolds(t *testing.T) {
 	ctx := context.Background()
-	pool := testdb.Pool(t)
+	pool := testdb.Pool(t, migrations.Up)
 	svc := app.New(postgres.New(pool), time.Minute)
 	sender := mustCreateAccount(t, svc)
 	receiver := mustCreateAccount(t, svc)

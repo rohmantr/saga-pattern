@@ -48,7 +48,7 @@ func (h *handlers) account(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, accountResponse{
+	httpx.WriteJSON(w, http.StatusOK, accountResponse{
 		ID:          acc.ID,
 		Status:      string(acc.Status),
 		Currency:    string(acc.Currency),
@@ -68,12 +68,12 @@ func (h *handlers) entries(w http.ResponseWriter, r *http.Request) {
 
 	limit, err := httpx.Limit(query.Get("limit"))
 	if err != nil {
-		writeProblem(w, r, http.StatusBadRequest, "INVALID_LIMIT", err.Error())
+		httpx.WriteProblem(w, r, http.StatusBadRequest, "INVALID_LIMIT", err.Error())
 		return
 	}
 	before, err := httpx.DecodeCursor(query.Get("cursor"))
 	if err != nil {
-		writeProblem(w, r, http.StatusBadRequest, "INVALID_CURSOR", err.Error())
+		httpx.WriteProblem(w, r, http.StatusBadRequest, "INVALID_CURSOR", err.Error())
 		return
 	}
 	from, ok := parseTimeParam(w, r, query.Get("from"), "from")
@@ -85,7 +85,7 @@ func (h *handlers) entries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if from != nil && to != nil && from.After(*to) {
-		writeProblem(w, r, http.StatusBadRequest, "INVALID_DATE_RANGE", "from must not be after to.")
+		httpx.WriteProblem(w, r, http.StatusBadRequest, "INVALID_DATE_RANGE", "from must not be after to.")
 		return
 	}
 
@@ -96,7 +96,7 @@ func (h *handlers) entries(w http.ResponseWriter, r *http.Request) {
 		Limit:    limit,
 	})
 	if err != nil {
-		writeProblem(w, r, http.StatusInternalServerError, "INTERNAL", "Could not read entries.")
+		httpx.WriteProblem(w, r, http.StatusInternalServerError, "INTERNAL", "Could not read entries.")
 		return
 	}
 	out := entriesResponse{Entries: make([]entryResponse, 0, len(page.Entries))}
@@ -114,7 +114,7 @@ func (h *handlers) entries(w http.ResponseWriter, r *http.Request) {
 	if page.NextID != nil {
 		out.NextCursor = httpx.EncodeCursor(*page.NextID)
 	}
-	writeJSON(w, http.StatusOK, out)
+	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
 // ownedAccount returns the account only when it belongs to the caller; another
@@ -122,25 +122,25 @@ func (h *handlers) entries(w http.ResponseWriter, r *http.Request) {
 func (h *handlers) ownedAccount(w http.ResponseWriter, r *http.Request) (domain.Account, bool) {
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
-		writeProblem(w, r, http.StatusNotFound, "ACCOUNT_NOT_FOUND", "Account not found.")
+		httpx.WriteProblem(w, r, http.StatusNotFound, "ACCOUNT_NOT_FOUND", "Account not found.")
 		return domain.Account{}, false
 	}
 	identity, ok := identityFrom(r.Context())
 	if !ok {
-		writeProblem(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing identity.")
+		httpx.WriteProblem(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing identity.")
 		return domain.Account{}, false
 	}
 	acc, err := h.svc.Account(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
-			writeProblem(w, r, http.StatusNotFound, "ACCOUNT_NOT_FOUND", "Account not found.")
+			httpx.WriteProblem(w, r, http.StatusNotFound, "ACCOUNT_NOT_FOUND", "Account not found.")
 			return domain.Account{}, false
 		}
-		writeProblem(w, r, http.StatusInternalServerError, "INTERNAL", "Could not read account.")
+		httpx.WriteProblem(w, r, http.StatusInternalServerError, "INTERNAL", "Could not read account.")
 		return domain.Account{}, false
 	}
 	if acc.OwnerID != identity {
-		writeProblem(w, r, http.StatusNotFound, "ACCOUNT_NOT_FOUND", "Account not found.")
+		httpx.WriteProblem(w, r, http.StatusNotFound, "ACCOUNT_NOT_FOUND", "Account not found.")
 		return domain.Account{}, false
 	}
 	return acc, true
@@ -152,7 +152,7 @@ func parseTimeParam(w http.ResponseWriter, r *http.Request, raw, name string) (*
 	}
 	parsed, err := time.Parse(time.RFC3339, raw)
 	if err != nil {
-		writeProblem(w, r, http.StatusBadRequest, "INVALID_DATE_RANGE", name+" must be RFC3339.")
+		httpx.WriteProblem(w, r, http.StatusBadRequest, "INVALID_DATE_RANGE", name+" must be RFC3339.")
 		return nil, false
 	}
 	return &parsed, true

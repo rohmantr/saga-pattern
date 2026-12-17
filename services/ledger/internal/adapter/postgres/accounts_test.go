@@ -10,15 +10,16 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/rohmantr/saga-pattern/pkg/testdb"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/adapter/postgres"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/app"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/domain"
-	"github.com/rohmantr/saga-pattern/services/ledger/internal/testdb"
+	"github.com/rohmantr/saga-pattern/services/ledger/migrations"
 )
 
 func TestCreateAccountIdempotent(t *testing.T) {
 	ctx := context.Background()
-	svc := app.New(postgres.New(testdb.Pool(t)), time.Minute)
+	svc := app.New(postgres.New(testdb.Pool(t, migrations.Up)), time.Minute)
 	owner := newID(t)
 
 	first, err := svc.CreateAccount(ctx, owner)
@@ -42,7 +43,7 @@ func TestCreateAccountIdempotent(t *testing.T) {
 
 func TestCreateAccountConcurrent(t *testing.T) {
 	ctx := context.Background()
-	svc := app.New(postgres.New(testdb.Pool(t)), time.Minute)
+	svc := app.New(postgres.New(testdb.Pool(t, migrations.Up)), time.Minute)
 	owner := newID(t)
 
 	const workers = 8
@@ -71,7 +72,7 @@ func TestCreateAccountConcurrent(t *testing.T) {
 
 func TestAccountConstraints(t *testing.T) {
 	ctx := context.Background()
-	pool := testdb.Pool(t)
+	pool := testdb.Pool(t, migrations.Up)
 	svc := app.New(postgres.New(pool), time.Minute)
 	owner := newID(t)
 
@@ -101,7 +102,7 @@ func TestAccountConstraints(t *testing.T) {
 }
 
 func TestCreateAccountRejectsNilOwner(t *testing.T) {
-	svc := app.New(postgres.New(testdb.Pool(t)), time.Minute)
+	svc := app.New(postgres.New(testdb.Pool(t, migrations.Up)), time.Minute)
 	if _, err := svc.CreateAccount(context.Background(), uuid.Nil); !errors.Is(err, domain.ErrInvalidOwner) {
 		t.Fatalf("err = %v, want ErrInvalidOwner", err)
 	}

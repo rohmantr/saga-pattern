@@ -1,10 +1,8 @@
-package httpapi
+package httpx
 
 import (
 	"encoding/json"
 	"net/http"
-
-	"github.com/rohmantr/saga-pattern/pkg/httpx"
 )
 
 type problem struct {
@@ -16,7 +14,8 @@ type problem struct {
 	TraceID string `json:"trace_id,omitempty"`
 }
 
-func writeProblem(w http.ResponseWriter, r *http.Request, status int, code, detail string) {
+// WriteProblem writes an RFC 7807 application/problem+json response.
+func WriteProblem(w http.ResponseWriter, r *http.Request, status int, code, detail string) {
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(problem{
@@ -25,11 +24,11 @@ func writeProblem(w http.ResponseWriter, r *http.Request, status int, code, deta
 		Status:  status,
 		Code:    code,
 		Detail:  detail,
-		TraceID: httpx.RequestIDFrom(r.Context()),
+		TraceID: RequestIDFrom(r.Context()),
 	})
 }
 
-func writeJSON(w http.ResponseWriter, status int, body any) {
+func WriteJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(body)

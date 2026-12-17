@@ -13,11 +13,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rohmantr/saga-pattern/pkg/money"
+	"github.com/rohmantr/saga-pattern/pkg/testdb"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/adapter/httpapi"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/adapter/postgres"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/app"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/domain"
-	"github.com/rohmantr/saga-pattern/services/ledger/internal/testdb"
+	"github.com/rohmantr/saga-pattern/services/ledger/migrations"
 )
 
 type harness struct {
@@ -28,7 +29,7 @@ type harness struct {
 
 func newHarness(t *testing.T, appEnv string) harness {
 	t.Helper()
-	pool := testdb.Pool(t)
+	pool := testdb.Pool(t, migrations.Up)
 	svc := app.New(postgres.New(pool), time.Minute)
 	server := httptest.NewServer(httpapi.New(svc, appEnv, pool.Ping))
 	t.Cleanup(server.Close)
