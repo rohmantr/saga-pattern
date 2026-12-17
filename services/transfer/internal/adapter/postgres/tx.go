@@ -62,7 +62,7 @@ func (t *tx) IdempotencyRecord(ctx context.Context, userID uuid.UUID, key string
 func (t *tx) CompleteIdempotencyKey(ctx context.Context, r domain.IdempotencyRecord) error {
 	status := pgtype.Int4{}
 	if r.ResponseStatus != nil {
-		status = pgtype.Int4{Int32: int32(*r.ResponseStatus), Valid: true}
+		status = pgtype.Int4{Int32: int32(*r.ResponseStatus), Valid: true} // #nosec G115 -- HTTP status code fits in int32
 	}
 	transferID := pgtype.UUID{}
 	if r.TransferID != nil {

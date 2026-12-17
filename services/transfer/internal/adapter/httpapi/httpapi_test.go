@@ -775,7 +775,7 @@ func TestListNewestFirstCursorAndOwnership(t *testing.T) {
 	seen := map[string]bool{}
 	var prevID string
 	for _, tr := range first.Transfers {
-		if prevID != "" && !(tr.ID < prevID) {
+		if prevID != "" && tr.ID >= prevID {
 			t.Errorf("ids not newest-first: %q after %q", tr.ID, prevID)
 		}
 		prevID = tr.ID
@@ -793,7 +793,7 @@ func TestListNewestFirstCursorAndOwnership(t *testing.T) {
 	if len(second.Transfers) != 2 || second.NextCursor == "" {
 		t.Fatalf("page 2 = %d rows, cursor %q, want 2 rows and a cursor", len(second.Transfers), second.NextCursor)
 	}
-	if !(second.Transfers[1].ID < first.Transfers[1].ID) {
+	if second.Transfers[1].ID >= first.Transfers[1].ID {
 		t.Errorf("page 2 id %q is not older than page 1 id %q", second.Transfers[1].ID, first.Transfers[1].ID)
 	}
 
