@@ -20,6 +20,7 @@ type Tx interface {
 	IdempotencyRecord(ctx context.Context, userID uuid.UUID, key string) (domain.IdempotencyRecord, error)
 	CompleteIdempotencyKey(ctx context.Context, r domain.IdempotencyRecord) error
 	LockTransfer(ctx context.Context, id uuid.UUID) (domain.Transfer, error)
+	LockDueTransfers(ctx context.Context, limit int) ([]domain.Transfer, error)
 	UpdateTransferStatus(ctx context.Context, id uuid.UUID, expectedVersion int64, expectedStatus, nextStatus domain.Status, failureReason *string) (bool, error)
 }
 

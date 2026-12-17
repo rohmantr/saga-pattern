@@ -18,6 +18,7 @@ import (
 	"github.com/rohmantr/saga-pattern/pkg/httpx"
 	"github.com/rohmantr/saga-pattern/pkg/idempotency"
 	"github.com/rohmantr/saga-pattern/pkg/logger"
+	"github.com/rohmantr/saga-pattern/pkg/metrics"
 	"github.com/rohmantr/saga-pattern/pkg/outbox"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/adapter/httpapi"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/adapter/postgres"
@@ -90,6 +91,7 @@ func run() error {
 			FilterSubjects: []string{
 				eventbus.SubjectLedgerHoldRequested,
 				eventbus.SubjectLedgerCaptureRequested,
+				eventbus.SubjectLedgerReleaseRequested,
 			},
 			MaxDeliver:    cfg.EventBus.MaxDeliver,
 			AckWait:       cfg.EventBus.AckWait,
@@ -115,16 +117,26 @@ func run() error {
 	} else {
 		log.Info("nats disabled; outbox relay and ledger consumers inactive")
 	}
+	consumerWG.Add(1)
+	go func() {
+		defer consumerWG.Done()
+		app.RunHoldExpiry(ctx, svc, cfg.ExpiryInterval, cfg.ExpiryBatch, log)
+	}()
+
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", metrics.Handler())
+	mux.Handle("/", httpapi.New(svc, cfg.AppEnv, pool.Ping))
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           httpapi.New(svc, cfg.AppEnv, pool.Ping),
+		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.ListenAndServe() }()
-	log.Info("ledger listening", "addr", cfg.HTTPAddr, "env", cfg.AppEnv, "nats_enabled", js != nil)
+	log.Info("ledger listening", "addr", cfg.HTTPAddr, "env", cfg.AppEnv, "nats_enabled", js != nil,
+		"hold_expiry_interval", cfg.ExpiryInterval.String())
 
 	var serveFailure error
 	select {

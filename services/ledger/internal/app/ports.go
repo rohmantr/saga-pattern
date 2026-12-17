@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -27,6 +28,12 @@ type Tx interface {
 	InsertHold(ctx context.Context, h domain.Hold) (domain.Hold, error)
 	LockHold(ctx context.Context, transferID uuid.UUID) (domain.Hold, error)
 	SetHoldStatus(ctx context.Context, holdID uuid.UUID, status domain.HoldStatus) error
+	LockExpiredHolds(ctx context.Context, limit int) ([]domain.Hold, error)
+
+	// LockTransfer takes the per-transfer advisory lock before any row lock.
+	LockTransfer(ctx context.Context, transferID uuid.UUID) error
+	InsertTombstone(ctx context.Context, transferID uuid.UUID, reason string) error
+	TombstoneExists(ctx context.Context, transferID uuid.UUID) (bool, error)
 }
 
 type Store interface {
@@ -45,4 +52,6 @@ type HoldInput struct {
 	OwnerID    uuid.UUID
 	Amount     money.Amount
 	Fee        money.Amount
+	// ExpiresAt comes from the hold event; zero falls back to the service TTL.
+	ExpiresAt time.Time
 }

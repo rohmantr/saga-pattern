@@ -4,3 +4,4 @@ coverage.out
 .env
 secrets/
 *.test
+dlqctl

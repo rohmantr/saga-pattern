@@ -10,7 +10,17 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const advisoryLockTransfer = `-- name: AdvisoryLockTransfer :exec
+SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
+`
+
+func (q *Queries) AdvisoryLockTransfer(ctx context.Context, transferID string) error {
+	_, err := q.db.Exec(ctx, advisoryLockTransfer, transferID)
+	return err
+}
 
 const insertHold = `-- name: InsertHold :one
 INSERT INTO holds (id, transfer_id, account_id, hold_amount, fee_amount, status, expires_at)
@@ -51,6 +61,60 @@ func (q *Queries) InsertHold(ctx context.Context, arg InsertHoldParams) (Hold, e
 	return i, err
 }
 
+const insertReleaseTombstone = `-- name: InsertReleaseTombstone :exec
+INSERT INTO release_tombstones (transfer_id, reason)
+VALUES ($1, $2)
+ON CONFLICT (transfer_id) DO NOTHING
+`
+
+type InsertReleaseTombstoneParams struct {
+	TransferID uuid.UUID
+	Reason     pgtype.Text
+}
+
+func (q *Queries) InsertReleaseTombstone(ctx context.Context, arg InsertReleaseTombstoneParams) error {
+	_, err := q.db.Exec(ctx, insertReleaseTombstone, arg.TransferID, arg.Reason)
+	return err
+}
+
+const lockExpiredHolds = `-- name: LockExpiredHolds :many
+SELECT id, transfer_id, account_id, hold_amount, fee_amount, status, expires_at, created_at, updated_at FROM holds
+WHERE status = 'HELD' AND expires_at <= now()
+ORDER BY expires_at
+LIMIT $1::bigint
+FOR UPDATE SKIP LOCKED
+`
+
+func (q *Queries) LockExpiredHolds(ctx context.Context, pageLimit int64) ([]Hold, error) {
+	rows, err := q.db.Query(ctx, lockExpiredHolds, pageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Hold{}
+	for rows.Next() {
+		var i Hold
+		if err := rows.Scan(
+			&i.ID,
+			&i.TransferID,
+			&i.AccountID,
+			&i.HoldAmount,
+			&i.FeeAmount,
+			&i.Status,
+			&i.ExpiresAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockHold = `-- name: LockHold :one
 SELECT id, transfer_id, account_id, hold_amount, fee_amount, status, expires_at, created_at, updated_at FROM holds WHERE transfer_id = $1 FOR UPDATE
 `
@@ -70,6 +134,17 @@ func (q *Queries) LockHold(ctx context.Context, transferID uuid.UUID) (Hold, err
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const releaseTombstoneExists = `-- name: ReleaseTombstoneExists :one
+SELECT EXISTS (SELECT 1 FROM release_tombstones WHERE transfer_id = $1)
+`
+
+func (q *Queries) ReleaseTombstoneExists(ctx context.Context, transferID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, releaseTombstoneExists, transferID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const setHoldStatus = `-- name: SetHoldStatus :exec

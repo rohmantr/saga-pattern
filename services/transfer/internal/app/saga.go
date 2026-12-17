@@ -14,6 +14,7 @@ import (
 	"github.com/rohmantr/saga-pattern/pkg/eventbus"
 	"github.com/rohmantr/saga-pattern/pkg/eventbus/pb"
 	"github.com/rohmantr/saga-pattern/pkg/idempotency"
+	"github.com/rohmantr/saga-pattern/pkg/metrics"
 	"github.com/rohmantr/saga-pattern/pkg/outbox"
 	"github.com/rohmantr/saga-pattern/services/transfer/internal/domain"
 )
@@ -66,10 +67,9 @@ func writeTransferInitiated(ctx context.Context, tx outbox.Tx, tr domain.Transfe
 	return (outbox.Writer{}).Write(ctx, tx, ev)
 }
 
-// SagaHandler returns an idempotent consumer handler driving the transfer saga.
 func (s *Service) SagaHandler(log *slog.Logger) idempotency.Handler[Tx] {
 	return func(ctx context.Context, tx Tx, ev idempotency.Event) ([]outbox.Event, idempotency.Outcome, error) {
-		transferID, sagaEv, reason, err := decodeSagaEvent(ev)
+		transferID, sagaEv, code, err := decodeSagaEvent(ev)
 		if err != nil {
 			return nil, idempotency.OutcomePoison, err
 		}
@@ -80,8 +80,12 @@ func (s *Service) SagaHandler(log *slog.Logger) idempotency.Handler[Tx] {
 			}
 			return nil, idempotency.OutcomeRetryable, err
 		}
-		res := domain.Transition(tr.Status, sagaEv, reason)
+		outEvents, res, err := s.applySagaEvent(ctx, tx, tr, sagaEv, code, ev.ID.String())
+		if err != nil {
+			return nil, idempotency.OutcomeRetryable, err
+		}
 		if res.Stale {
+			metrics.IncStaleEvent(transferProducer)
 			if log != nil {
 				log.Warn("stale saga event ignored",
 					"transfer_id", tr.ID.String(),
@@ -92,51 +96,61 @@ func (s *Service) SagaHandler(log *slog.Logger) idempotency.Handler[Tx] {
 			}
 			return nil, idempotency.OutcomeOK, nil
 		}
-		var failurePtr *string
-		if res.FailureReason != "" {
-			r := res.FailureReason
-			failurePtr = &r
-		}
-		updated, err := tx.UpdateTransferStatus(ctx, tr.ID, tr.Version, tr.Status, res.NextStatus, failurePtr)
-		if err != nil {
-			return nil, idempotency.OutcomeRetryable, err
-		}
-		if !updated {
-			return nil, idempotency.OutcomeRetryable, domain.ErrVersionConflict
-		}
-		if err := tx.InsertStatusChange(ctx, domain.StatusChange{
-			TransferID: tr.ID,
-			FromStatus: &tr.Status,
-			ToStatus:   res.NextStatus,
-			Reason:     failurePtr,
-		}); err != nil {
-			return nil, idempotency.OutcomeRetryable, err
-		}
-		if err := (audit.Emitter{Producer: transferProducer}).Emit(ctx, tx, audit.Record{
-			ActorType:    audit.ActorService,
-			ActorID:      tr.UserID,
-			Action:       "transfer.status_changed",
-			ResourceType: "transfer",
-			ResourceID:   tr.ID.String(),
-			Outcome:      audit.OutcomeSuccess,
-			TraceID:      tr.TraceID,
-			Metadata: map[string]string{
-				"from": string(tr.Status),
-				"to":   string(res.NextStatus),
-			},
-		}); err != nil {
-			return nil, idempotency.OutcomeRetryable, err
-		}
-		outEvents, err := buildSagaCommands(tr, ev.ID.String(), res)
-		if err != nil {
-			return nil, idempotency.OutcomeRetryable, err
-		}
 		outcome := idempotency.OutcomeOK
 		if res.NextStatus == domain.StatusFailed {
 			outcome = idempotency.OutcomeBusiness
 		}
 		return outEvents, outcome, nil
 	}
+}
+
+// applySagaEvent writes the transition, history, audit, and commands; the saga
+// consumer and the timeout worker share it so the TRD table has one implementation.
+func (s *Service) applySagaEvent(ctx context.Context, tx Tx, tr domain.Transfer, sagaEv domain.SagaEvent, code, causationID string) ([]outbox.Event, domain.TransitionResult, error) {
+	res := domain.Transition(tr.Status, sagaEv, code)
+	if res.Stale {
+		return nil, res, nil
+	}
+	var failurePtr *string
+	if res.FailureReason != "" {
+		r := res.FailureReason
+		failurePtr = &r
+	}
+	updated, err := tx.UpdateTransferStatus(ctx, tr.ID, tr.Version, tr.Status, res.NextStatus, failurePtr)
+	if err != nil {
+		return nil, res, err
+	}
+	if !updated {
+		return nil, res, domain.ErrVersionConflict
+	}
+	if err := tx.InsertStatusChange(ctx, domain.StatusChange{
+		TransferID: tr.ID,
+		FromStatus: &tr.Status,
+		ToStatus:   res.NextStatus,
+		Reason:     failurePtr,
+	}); err != nil {
+		return nil, res, err
+	}
+	if err := (audit.Emitter{Producer: transferProducer}).Emit(ctx, tx, audit.Record{
+		ActorType:    audit.ActorService,
+		ActorID:      tr.UserID,
+		Action:       "transfer.status_changed",
+		ResourceType: "transfer",
+		ResourceID:   tr.ID.String(),
+		Outcome:      audit.OutcomeSuccess,
+		TraceID:      tr.TraceID,
+		Metadata: map[string]string{
+			"from": string(tr.Status),
+			"to":   string(res.NextStatus),
+		},
+	}); err != nil {
+		return nil, res, err
+	}
+	outEvents, err := buildSagaCommands(tr, causationID, res)
+	if err != nil {
+		return nil, res, err
+	}
+	return outEvents, res, nil
 }
 
 func decodeSagaEvent(ev idempotency.Event) (uuid.UUID, domain.SagaEvent, string, error) {
@@ -215,6 +229,13 @@ func buildSagaCommands(tr domain.Transfer, causationID string, res domain.Transi
 			msg = &pb.LedgerCaptureRequested{
 				TransferId:        tr.ID.String(),
 				ReceiverAccountId: tr.ReceiverAccountID.String(),
+			}
+		case domain.CmdReleaseRequested:
+			subject = eventbus.SubjectLedgerReleaseRequested
+			eventType = "ledger.release.requested"
+			msg = &pb.LedgerReleaseRequested{
+				TransferId: tr.ID.String(),
+				Reason:     res.FailureReason,
 			}
 		case domain.CmdTransferCompleted:
 			subject = eventbus.SubjectTransferCompleted

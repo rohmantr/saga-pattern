@@ -211,9 +211,10 @@ func TestReleaseAndCaptureStateRules(t *testing.T) {
 	if _, err := svc.Capture(ctx, captured, receiver.ID); err != nil {
 		t.Fatalf("capture: %v", err)
 	}
-	if _, err := svc.Release(ctx, captured); !errors.Is(err, domain.ErrHoldCaptured) {
-		t.Fatalf("release after capture err = %v, want ErrHoldCaptured", err)
+	if _, err := svc.Release(ctx, captured); err != nil {
+		t.Fatalf("release after capture err = %v, want nil", err)
 	}
+	wantBalance(t, pool, receiver.ID, 100)
 }
 
 func TestHeldMatchesHeldHolds(t *testing.T) {

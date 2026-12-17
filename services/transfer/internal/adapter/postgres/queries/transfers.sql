@@ -32,3 +32,10 @@ SET status = sqlc.arg('next_status'),
 WHERE id = sqlc.arg('id')
   AND version = sqlc.arg('expected_version')
   AND status = sqlc.arg('expected_status');
+
+-- name: LockDueTransfers :many
+SELECT * FROM transfers
+WHERE status IN ('PENDING','RISK_APPROVED','FUNDS_HELD') AND deadline_at <= now()
+ORDER BY deadline_at
+LIMIT sqlc.arg(page_limit)::bigint
+FOR UPDATE SKIP LOCKED;

@@ -19,6 +19,7 @@ var (
 	ErrHoldNotFound      = errors.New("ledger: hold not found")
 	ErrHoldReleased      = errors.New("ledger: hold already released")
 	ErrHoldCaptured      = errors.New("ledger: hold already captured")
+	ErrHoldExpired       = errors.New("ledger: hold expired")
 	ErrInvalidCursor     = errors.New("ledger: invalid cursor")
 	ErrInvalidPage       = errors.New("ledger: page limit must be within 1..200")
 )

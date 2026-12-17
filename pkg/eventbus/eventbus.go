@@ -35,6 +35,8 @@ const (
 	SubjectLedgerCaptureRequested = "payflow.ledger.capture.requested.v1"
 	SubjectLedgerTransferCaptured = "payflow.ledger.transfer.captured.v1"
 	SubjectLedgerCaptureFailed    = "payflow.ledger.capture.failed.v1"
+	SubjectLedgerReleaseRequested = "payflow.ledger.release.requested.v1"
+	SubjectLedgerFundsReleased    = "payflow.ledger.funds.released.v1"
 	SubjectTransferCompleted      = "payflow.transfer.completed.v1"
 	SubjectTransferFailed         = "payflow.transfer.failed.v1"
 	SubjectAuditRecord            = "payflow.audit.record.v1"

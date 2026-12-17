@@ -171,6 +171,50 @@ func (q *Queries) ListTransfers(ctx context.Context, arg ListTransfersParams) ([
 	return items, nil
 }
 
+const lockDueTransfers = `-- name: LockDueTransfers :many
+SELECT id, user_id, sender_account_id, receiver_account_id, amount, currency, fee_amount, status, note, trace_id, deadline_at, created_at, updated_at, version, failure_reason FROM transfers
+WHERE status IN ('PENDING','RISK_APPROVED','FUNDS_HELD') AND deadline_at <= now()
+ORDER BY deadline_at
+LIMIT $1::bigint
+FOR UPDATE SKIP LOCKED
+`
+
+func (q *Queries) LockDueTransfers(ctx context.Context, pageLimit int64) ([]Transfer, error) {
+	rows, err := q.db.Query(ctx, lockDueTransfers, pageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Transfer{}
+	for rows.Next() {
+		var i Transfer
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.SenderAccountID,
+			&i.ReceiverAccountID,
+			&i.Amount,
+			&i.Currency,
+			&i.FeeAmount,
+			&i.Status,
+			&i.Note,
+			&i.TraceID,
+			&i.DeadlineAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Version,
+			&i.FailureReason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockTransfer = `-- name: LockTransfer :one
 SELECT id, user_id, sender_account_id, receiver_account_id, amount, currency, fee_amount, status, note, trace_id, deadline_at, created_at, updated_at, version, failure_reason FROM transfers WHERE id = $1 FOR UPDATE
 `

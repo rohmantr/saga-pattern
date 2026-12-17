@@ -11,6 +11,7 @@ import (
 
 	"github.com/rohmantr/saga-pattern/pkg/eventbus"
 	"github.com/rohmantr/saga-pattern/pkg/eventbus/pb"
+	"github.com/rohmantr/saga-pattern/pkg/metrics"
 	"github.com/rohmantr/saga-pattern/pkg/outbox"
 )
 
@@ -130,7 +131,7 @@ func HandleMsg[T Tx](ctx context.Context, js jetstream.JetStream, store Store[T]
 	}
 	ev, err := EventFromMsg(msg)
 	if err != nil {
-		if dlqErr := eventbus.RouteToDLQ(ctx, js, consumer, msg, err.Error()); dlqErr != nil {
+		if !routeToDLQ(ctx, js, consumer, msg, err.Error()) {
 			_ = msg.NakWithDelay(eventbus.BackoffDelay(attempt, cfg.BackOff))
 			return Result{Poison: true, Err: err}
 		}
@@ -144,14 +145,14 @@ func HandleMsg[T Tx](ctx context.Context, js jetstream.JetStream, store Store[T]
 		if res.Err != nil {
 			reason = res.Err.Error()
 		}
-		if dlqErr := eventbus.RouteToDLQ(ctx, js, consumer, msg, reason); dlqErr != nil {
+		if !routeToDLQ(ctx, js, consumer, msg, reason) {
 			_ = msg.NakWithDelay(eventbus.BackoffDelay(attempt, cfg.BackOff))
 			return res
 		}
 		_ = msg.TermWithReason(reason)
 	case res.Err != nil:
 		if cfg.MaxDeliver > 0 && attempt >= uint64(cfg.MaxDeliver) {
-			if dlqErr := eventbus.RouteToDLQ(ctx, js, consumer, msg, res.Err.Error()); dlqErr != nil {
+			if !routeToDLQ(ctx, js, consumer, msg, res.Err.Error()) {
 				_ = msg.NakWithDelay(eventbus.BackoffDelay(attempt, cfg.BackOff))
 				return res
 			}
@@ -163,6 +164,18 @@ func HandleMsg[T Tx](ctx context.Context, js jetstream.JetStream, store Store[T]
 		_ = msg.Ack()
 	}
 	return res
+}
+
+// routeToDLQ moves msg to the DLQ stream and counts it; false means the caller
+// should nak instead.
+func routeToDLQ(ctx context.Context, js jetstream.JetStream, consumer string, msg jetstream.Msg, reason string) bool {
+	if err := eventbus.RouteToDLQ(ctx, js, consumer, msg, reason); err != nil {
+		return false
+	}
+	if js != nil {
+		metrics.IncDLQ(consumer)
+	}
+	return true
 }
 
 // EventFromMsg decodes a JetStream message carrying a serialized EventEnvelope.
