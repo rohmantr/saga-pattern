@@ -16,10 +16,15 @@ import (
 )
 
 type Service struct {
-	store Store
+	store   Store
+	breaker *breaker
 }
 
-func New(store Store) *Service { return &Service{store: store} }
+// New builds the service; breakerCooldown is how long delivery is held after a
+// target fails consecutively.
+func New(store Store, breakerCooldown time.Duration) *Service {
+	return &Service{store: store, breaker: newBreaker(breakerCooldown)}
+}
 
 // HandleTransferResult stores exactly one PENDING notification per
 // transfer.completed / transfer.failed event.

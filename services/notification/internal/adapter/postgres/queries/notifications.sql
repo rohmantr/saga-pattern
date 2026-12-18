@@ -31,3 +31,7 @@ WHERE id = $1 AND status = 'PENDING';
 UPDATE notifications
 SET attempts = $2, last_error = $3, next_attempt_at = $4
 WHERE id = $1 AND status = 'PENDING';
+-- name: DeferNotificationAttempt :exec
+UPDATE notifications
+SET next_attempt_at = $2
+WHERE id = $1 AND status = 'PENDING';

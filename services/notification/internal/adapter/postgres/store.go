@@ -99,5 +99,12 @@ func (s *Store) RecordAttempt(ctx context.Context, id uuid.UUID, attempts int, l
 	})
 }
 
+func (s *Store) DeferAttempt(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time) error {
+	return sqlc.New(s.pool).DeferNotificationAttempt(ctx, sqlc.DeferNotificationAttemptParams{
+		ID:            id,
+		NextAttemptAt: nextAttemptAt,
+	})
+}
+
 var _ app.Store = (*Store)(nil)
 var _ app.Tx = (*tx)(nil)

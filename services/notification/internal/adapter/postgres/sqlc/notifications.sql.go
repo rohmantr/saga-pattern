@@ -12,6 +12,22 @@ import (
 	"github.com/google/uuid"
 )
 
+const deferNotificationAttempt = `-- name: DeferNotificationAttempt :exec
+UPDATE notifications
+SET next_attempt_at = $2
+WHERE id = $1 AND status = 'PENDING'
+`
+
+type DeferNotificationAttemptParams struct {
+	ID            uuid.UUID
+	NextAttemptAt time.Time
+}
+
+func (q *Queries) DeferNotificationAttempt(ctx context.Context, arg DeferNotificationAttemptParams) error {
+	_, err := q.db.Exec(ctx, deferNotificationAttempt, arg.ID, arg.NextAttemptAt)
+	return err
+}
+
 const insertNotification = `-- name: InsertNotification :execrows
 INSERT INTO notifications (
     id, event_id, event_type, transfer_id, status,
