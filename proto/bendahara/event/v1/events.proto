@@ -86,6 +86,7 @@ message TransferCompleted {
   string sender_account_id = 2;
   string receiver_account_id = 3;
   int64 amount_minor = 4;
+  string currency = 5;
 }
 
 // Payload transfer gagal.
@@ -93,6 +94,10 @@ message TransferFailed {
   string transfer_id = 1;
   string reason = 2;
   string failure_reason = 3;
+  string sender_account_id = 4;
+  string receiver_account_id = 5;
+  int64 amount_minor = 6;
+  string currency = 7;
 }
 
 // Payload catatan audit (stub M3; lengkap di M10).

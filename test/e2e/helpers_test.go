@@ -9,14 +9,16 @@ import (
 
 	"github.com/rohmantr/saga-pattern/pkg/testdb"
 	ledgermigrations "github.com/rohmantr/saga-pattern/services/ledger/migrations"
+	notificationmigrations "github.com/rohmantr/saga-pattern/services/notification/migrations"
 	riskmigrations "github.com/rohmantr/saga-pattern/services/risk/migrations"
 	transfermigrations "github.com/rohmantr/saga-pattern/services/transfer/migrations"
 )
 
 const (
-	ledgerPkg   = "./services/ledger/cmd/ledgerd"
-	transferPkg = "./services/transfer/cmd/transferd"
-	riskPkg     = "./services/risk/cmd/riskd"
+	ledgerPkg       = "./services/ledger/cmd/ledgerd"
+	transferPkg     = "./services/transfer/cmd/transferd"
+	riskPkg         = "./services/risk/cmd/riskd"
+	notificationPkg = "./services/notification/cmd/notificationd"
 )
 
 func ledgerDB(t *testing.T) (*pgxpool.Pool, string) {
@@ -42,6 +44,15 @@ func riskDB(t *testing.T) (*pgxpool.Pool, string) {
 	pool, dsn := testdb.Schema(t)
 	if err := riskmigrations.Up(dsn); err != nil {
 		t.Fatalf("risk migrate: %v", err)
+	}
+	return pool, dsn
+}
+
+func notificationDB(t *testing.T) (*pgxpool.Pool, string) {
+	t.Helper()
+	pool, dsn := testdb.Schema(t)
+	if err := notificationmigrations.Up(dsn); err != nil {
+		t.Fatalf("notification migrate: %v", err)
 	}
 	return pool, dsn
 }
@@ -76,6 +87,15 @@ func startRisk(t *testing.T, ctx context.Context, dsn, natsURL string, extra map
 	return startProcess(t, ctx, riskPkg, withDefaults(map[string]string{
 		"DATABASE_URL": dsn, "APP_ENV": "dev", "NATS_URL": natsURL,
 		"OUTBOX_POLL_INTERVAL": "50ms",
+	}, extra))
+}
+
+func startNotification(t *testing.T, ctx context.Context, dsn, natsURL string, extra map[string]string) *proc {
+	t.Helper()
+	return startProcess(t, ctx, notificationPkg, withDefaults(map[string]string{
+		"DATABASE_URL": dsn, "APP_ENV": "dev", "NATS_URL": natsURL,
+		"OUTBOX_POLL_INTERVAL":       "50ms",
+		"NOTIFICATION_SCAN_INTERVAL": "100ms",
 	}, extra))
 }
 
