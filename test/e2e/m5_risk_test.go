@@ -185,3 +185,38 @@ func waitForCount(t *testing.T, ctx context.Context, pool *pgxpool.Pool, query s
 		time.Sleep(100 * time.Millisecond)
 	}
 }
+
+// BND-022: the eleventh transfer for one account within a minute is rejected by
+// the default velocity rule; another account is unaffected.
+func TestVelocityRejectsEleventhTransfer(t *testing.T) {
+	if testing.Short() {
+		t.Skip("e2e starts services and containers")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+	defer cancel()
+
+	ledgerPool, ledgerDSN := ledgerDB(t)
+	_, riskDSN := riskDB(t)
+	_, transferDSN := transferDB(t)
+	natsURL := testdb.NATS(t)
+	senderID, receiverID, owner := seedLedger(t, ctx, ledgerPool, 100_000)
+
+	startLedger(t, ctx, ledgerDSN, natsURL, nil)
+	startRisk(t, ctx, riskDSN, natsURL, nil)
+	transferAddr := startTransfer(t, ctx, transferDSN, natsURL, nil).addr
+
+	for range 10 {
+		id := createTransfer(t, ctx, transferAddr, owner, senderID, receiverID, "1000")
+		waitTransferDetail(t, ctx, transferAddr, owner, id, "COMPLETED")
+	}
+
+	eleventh := createTransfer(t, ctx, transferAddr, owner, senderID, receiverID, "1000")
+	detail := waitTransferDetail(t, ctx, transferAddr, owner, eleventh, "FAILED")
+	if detail.FailureReason == nil || *detail.FailureReason != reason.VelocityExceeded {
+		t.Fatalf("failure_reason = %v, want %s", detail.FailureReason, reason.VelocityExceeded)
+	}
+
+	otherSender, otherReceiver, otherOwner := seedLedger(t, ctx, ledgerPool, 100_000)
+	otherID := createTransfer(t, ctx, transferAddr, otherOwner, otherSender, otherReceiver, "1000")
+	waitTransferDetail(t, ctx, transferAddr, otherOwner, otherID, "COMPLETED")
+}

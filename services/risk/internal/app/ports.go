@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -16,6 +17,7 @@ type Tx interface {
 	idempotency.Tx
 	LockSenderAccount(ctx context.Context, senderID uuid.UUID) error
 	ApprovedToday(ctx context.Context, senderID uuid.UUID) (int64, error)
+	DecisionsSince(ctx context.Context, senderID uuid.UUID, since time.Time) (int64, error)
 	InsertDecision(ctx context.Context, d domain.RiskDecision) (bool, error)
 	ListRules(ctx context.Context) ([]domain.RiskRule, error)
 }

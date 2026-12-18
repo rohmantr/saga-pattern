@@ -595,3 +595,50 @@ func riskDecisionCount(t *testing.T, decision string) float64 {
 	}
 	return 0
 }
+
+// BND-022: the velocity rule rejects the decision after max_count decisions in
+// the window, counting rejected attempts too.
+func TestRiskHandlerVelocity(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.Pool(t, migrations.Up)
+	sender := uuid.Must(uuid.NewV7())
+	setRuleParams(t, pool, "VELOCITY", `{"window_seconds": 60, "max_count": 3}`)
+
+	for range 3 {
+		f := newFixtureOn(t, pool, sender, 1_000)
+		runDecision(t, f)
+		assertDecision(t, ctx, pool, f.transfer, "APPROVED", "")
+	}
+
+	over := newFixtureOn(t, pool, sender, 1_000)
+	runDecision(t, over)
+	assertDecision(t, ctx, pool, over.transfer, "REJECTED", reason.VelocityExceeded)
+	assertRulesHit(t, ctx, pool, over.transfer, "VELOCITY")
+	assertOutboxCount(t, ctx, pool, eventbus.SubjectRiskRejected, over.transfer, 1)
+
+	afterReject := newFixtureOn(t, pool, sender, 1_000)
+	runDecision(t, afterReject)
+	assertDecision(t, ctx, pool, afterReject.transfer, "REJECTED", reason.VelocityExceeded)
+}
+
+// BND-022: decisions older than the window no longer count.
+func TestRiskHandlerVelocityWindowExpires(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.Pool(t, migrations.Up)
+	sender := uuid.Must(uuid.NewV7())
+	setRuleParams(t, pool, "VELOCITY", `{"window_seconds": 5, "max_count": 2}`)
+
+	for range 2 {
+		f := newFixtureOn(t, pool, sender, 1_000)
+		runDecision(t, f)
+		assertDecision(t, ctx, pool, f.transfer, "APPROVED", "")
+	}
+	if _, err := pool.Exec(ctx,
+		"UPDATE risk_decisions SET created_at = now() - interval '1 minute' WHERE sender_account_id = $1", sender); err != nil {
+		t.Fatalf("backdate decisions: %v", err)
+	}
+
+	fresh := newFixtureOn(t, pool, sender, 1_000)
+	runDecision(t, fresh)
+	assertDecision(t, ctx, pool, fresh.transfer, "APPROVED", "")
+}
