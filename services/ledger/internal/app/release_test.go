@@ -108,7 +108,7 @@ func (f ledgerFixture) run(t *testing.T, ev idempotency.Event) idempotency.Resul
 	return res
 }
 
-func counterValue(t *testing.T, name, labelName, labelValue string) float64 {
+func counterValue(t *testing.T, name, labelName, labelValue string) int64 {
 	t.Helper()
 	families, err := prometheus.DefaultGatherer.Gather()
 	if err != nil {
@@ -121,7 +121,7 @@ func counterValue(t *testing.T, name, labelName, labelValue string) float64 {
 		for _, m := range family.GetMetric() {
 			for _, l := range m.GetLabel() {
 				if l.GetName() == labelName && l.GetValue() == labelValue {
-					return m.GetCounter().GetValue()
+					return int64(m.GetCounter().GetValue())
 				}
 			}
 		}
