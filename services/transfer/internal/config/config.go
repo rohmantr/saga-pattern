@@ -24,7 +24,6 @@ type Config struct {
 	TimeoutScanBatch           int
 	EventBus                   eventbus.Config
 	Outbox                     outbox.Config
-	RiskStubEnabled            bool
 }
 
 func Load() (Config, error) {
@@ -84,15 +83,5 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	cfg.Outbox = obCfg
-
-	stubDefault := cfg.AppEnv == "dev" || cfg.AppEnv == "stub"
-	stubEnabled, err := config.Bool("RISK_STUB_ENABLED", stubDefault)
-	if err != nil {
-		return Config{}, err
-	}
-	if stubEnabled && !stubDefault {
-		return Config{}, errors.New("config: RISK_STUB_ENABLED is only allowed when APP_ENV is dev or stub")
-	}
-	cfg.RiskStubEnabled = stubEnabled
 	return cfg, nil
 }

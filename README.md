@@ -77,9 +77,9 @@ to its outbox in the same transaction. `services/ledger` consumes `ledger.hold.r
 `ledger.transfer.captured`. A polling relay publishes outbox rows with `Nats-Msg-Id = event_id`;
 consumers record `(consumer, event_id)` before committing, so duplicate deliveries are harmless.
 
-In `APP_ENV=dev` a bundled risk-stub auto-approves `transfer.initiated`, so the happy path runs
-without risk-service. NATS is optional: leave `NATS_URL` empty and the HTTP API still works while
-the relay/consumers stay idle. See `services/transfer/README.md` for the state machine, event table,
+`services/risk` (port 8083) consumes `transfer.initiated`, records one risk decision per transfer,
+and publishes `risk.approved`. NATS is optional: leave `NATS_URL` empty and the HTTP API still works
+while the relay/consumers stay idle. See `services/transfer/README.md` for the state machine, event table,
 and configuration. `ledger.entries.posted`, outbox cleanup, and NATS ACLs are later milestones.
 
 ## Failed paths (M4)
@@ -96,7 +96,6 @@ their deadline and reuses the saga transition function, so consumer and worker c
 | `TRANSFER_DEADLINE` | `60s` | transfer deadline before the timeout worker fails it |
 | `TIMEOUT_SCAN_INTERVAL` | `5s` | timeout worker sweep interval |
 | `TIMEOUT_SCAN_BATCH` | `100` | max transfers timed out per sweep |
-| `RISK_STUB_ENABLED` | `true` in `dev`/`stub` | auto-approve `transfer.initiated`; rejected in other environments |
 
 Both services serve `GET /metrics` (Prometheus text format, no auth until M8) built on
 `prometheus/client_golang` (the one new dependency, approved on the M4 grilling) with

@@ -25,10 +25,18 @@ var (
 		Name: "payflow_dlq_messages_total",
 		Help: "Messages routed to the dead-letter queue.",
 	}, []string{"consumer"})
+	riskDecisionsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "payflow_risk_decisions_total",
+		Help: "Risk decisions recorded, by decision and reason code.",
+	}, []string{"decision", "reason_code"})
+	notificationsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "payflow_notifications_total",
+		Help: "Notification delivery attempts, by resulting status.",
+	}, []string{"status"})
 )
 
 func init() {
-	prometheus.MustRegister(timeoutTotal, holdExpiredTotal, staleEventTotal, dlqMessagesTotal)
+	prometheus.MustRegister(timeoutTotal, holdExpiredTotal, staleEventTotal, dlqMessagesTotal, riskDecisionsTotal, notificationsTotal)
 }
 
 func IncTimeout(service string) { timeoutTotal.WithLabelValues(service).Inc() }
@@ -38,5 +46,11 @@ func IncHoldExpired(service string) { holdExpiredTotal.WithLabelValues(service).
 func IncStaleEvent(service string) { staleEventTotal.WithLabelValues(service).Inc() }
 
 func IncDLQ(consumer string) { dlqMessagesTotal.WithLabelValues(consumer).Inc() }
+
+func IncRiskDecision(decision, reasonCode string) {
+	riskDecisionsTotal.WithLabelValues(decision, reasonCode).Inc()
+}
+
+func IncNotification(status string) { notificationsTotal.WithLabelValues(status).Inc() }
 
 func Handler() http.Handler { return promhttp.Handler() }

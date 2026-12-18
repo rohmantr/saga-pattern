@@ -34,10 +34,12 @@ func TestFailureT02InsufficientFunds(t *testing.T) {
 
 	ledgerPool, ledgerDSN := ledgerDB(t)
 	_, transferDSN := transferDB(t)
+	_, riskDSN := riskDB(t)
 	natsURL := testdb.NATS(t)
 	senderID, receiverID, owner := seedLedger(t, ctx, ledgerPool, 1_000)
 
 	startLedger(t, ctx, ledgerDSN, natsURL, nil)
+	startRisk(t, ctx, riskDSN, natsURL, nil)
 	transferAddr := startTransfer(t, ctx, transferDSN, natsURL, nil).addr
 
 	transferID := createTransfer(t, ctx, transferAddr, owner, senderID, receiverID, "5000")
@@ -76,7 +78,7 @@ func TestFailureT09TimeoutWithoutRisk(t *testing.T) {
 	senderID, receiverID, owner := seedLedger(t, ctx, ledgerPool, 10_000)
 
 	transferAddr := startTransfer(t, ctx, transferDSN, natsURL, map[string]string{
-		"RISK_STUB_ENABLED": "false", "TRANSFER_DEADLINE": "2s", "TIMEOUT_SCAN_INTERVAL": "200ms",
+		"TRANSFER_DEADLINE": "2s", "TIMEOUT_SCAN_INTERVAL": "200ms",
 	}).addr
 
 	transferID := createTransfer(t, ctx, transferAddr, owner, senderID, receiverID, "5000")
@@ -117,11 +119,15 @@ func TestFailureT08RestartResumesSaga(t *testing.T) {
 
 	ledgerPool, ledgerDSN := ledgerDB(t)
 	transferPool, transferDSN := transferDB(t)
+	_, riskDSN := riskDB(t)
 	natsURL := testdb.NATS(t)
 	senderID, receiverID, owner := seedLedger(t, ctx, ledgerPool, 100_000)
 
 	tp := startTransfer(t, ctx, transferDSN, natsURL, nil)
 	transferAddr := tp.addr
+
+	riskProc := startRisk(t, ctx, riskDSN, natsURL, nil)
+	_ = riskProc
 
 	transferID := createTransfer(t, ctx, transferAddr, owner, senderID, receiverID, "10000")
 	waitTransferStatusDB(t, ctx, transferPool, transferID, "RISK_APPROVED")
@@ -158,10 +164,12 @@ func TestFailureT12StaleEventIgnored(t *testing.T) {
 
 	ledgerPool, ledgerDSN := ledgerDB(t)
 	transferPool, transferDSN := transferDB(t)
+	_, riskDSN := riskDB(t)
 	natsURL := testdb.NATS(t)
 	senderID, receiverID, owner := seedLedger(t, ctx, ledgerPool, 1_000)
 
 	startLedger(t, ctx, ledgerDSN, natsURL, nil)
+	startRisk(t, ctx, riskDSN, natsURL, nil)
 	transferAddr := startTransfer(t, ctx, transferDSN, natsURL, nil).addr
 
 	transferID := createTransfer(t, ctx, transferAddr, owner, senderID, receiverID, "5000")
@@ -407,10 +415,12 @@ func TestFailureT10CaptureFailsOnFrozenReceiver(t *testing.T) {
 
 	ledgerPool, ledgerDSN := ledgerDB(t)
 	_, transferDSN := transferDB(t)
+	_, riskDSN := riskDB(t)
 	natsURL := testdb.NATS(t)
 	senderID, receiverID, owner := seedLedger(t, ctx, ledgerPool, 10_000)
 
 	lp := startLedger(t, ctx, ledgerDSN, natsURL, map[string]string{"HOLD_EXPIRY_SCAN_INTERVAL": "200ms"})
+	startRisk(t, ctx, riskDSN, natsURL, nil)
 	transferAddr := startTransfer(t, ctx, transferDSN, natsURL, map[string]string{
 		"TRANSFER_DEADLINE": "60s", "TIMEOUT_SCAN_INTERVAL": "5s",
 	}).addr
@@ -430,29 +440,47 @@ func TestFailureT10CaptureFailsOnFrozenReceiver(t *testing.T) {
 	}
 	wantBalance(t, ctx, ledgerPool, senderID, 10_000)
 	wantBalance(t, ctx, ledgerPool, receiverID, 0)
-	var held int64
-	if err := ledgerPool.QueryRow(ctx, "SELECT held_amount FROM accounts WHERE id = $1", senderID).Scan(&held); err != nil {
-		t.Fatalf("held: %v", err)
-	}
-	if held != 0 {
-		t.Errorf("held_amount = %d, want 0 after release", held)
-	}
-	var status string
-	if err := ledgerPool.QueryRow(ctx, "SELECT status FROM holds WHERE transfer_id = $1", transferID).Scan(&status); err != nil {
-		t.Fatalf("hold status: %v", err)
-	}
-	if status != "RELEASED" {
-		t.Errorf("hold status = %s, want RELEASED", status)
-	}
-	for _, subject := range []string{eventbus.SubjectLedgerCaptureFailed, eventbus.SubjectLedgerFundsReleased} {
-		var n int
-		if err := ledgerPool.QueryRow(ctx,
-			"SELECT count(*) FROM outbox WHERE subject = $1 AND aggregate_id = $2", subject, transferID).Scan(&n); err != nil {
-			t.Fatalf("count %s: %v", subject, err)
+	waitForRelease(t, ctx, ledgerPool, senderID, transferID)
+}
+
+// waitForRelease waits until the ledger has applied release for transferID: funds
+// available again, hold RELEASED, and both ledger events recorded.
+func waitForRelease(t *testing.T, ctx context.Context, pool *pgxpool.Pool, senderID, transferID uuid.UUID) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	var last string
+	for {
+		var held int64
+		if err := pool.QueryRow(ctx, "SELECT held_amount FROM accounts WHERE id = $1", senderID).Scan(&held); err != nil {
+			t.Fatalf("held: %v", err)
 		}
-		if n != 1 {
-			t.Errorf("%s rows = %d, want 1", subject, n)
+		var status string
+		if err := pool.QueryRow(ctx, "SELECT status FROM holds WHERE transfer_id = $1", transferID).Scan(&status); err != nil {
+			t.Fatalf("hold status: %v", err)
 		}
+		last = ""
+		if held != 0 {
+			last = fmt.Sprintf("held_amount = %d, want 0 after release", held)
+		} else if status != "RELEASED" {
+			last = fmt.Sprintf("hold status = %s, want RELEASED", status)
+		}
+		for _, subject := range []string{eventbus.SubjectLedgerCaptureFailed, eventbus.SubjectLedgerFundsReleased} {
+			var n int
+			if err := pool.QueryRow(ctx,
+				"SELECT count(*) FROM outbox WHERE subject = $1 AND aggregate_id = $2", subject, transferID).Scan(&n); err != nil {
+				t.Fatalf("count %s: %v", subject, err)
+			}
+			if n != 1 && last == "" {
+				last = fmt.Sprintf("%s rows = %d, want 1", subject, n)
+			}
+		}
+		if last == "" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("release not applied: %s", last)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
