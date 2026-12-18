@@ -46,43 +46,45 @@ func (s *Service) RunDeliveryOnce(ctx context.Context, sender Sender, batch int)
 	if batch <= 0 {
 		return 0, nil
 	}
-	due, err := s.store.ListDue(ctx, time.Now().UTC(), batch)
-	if err != nil {
-		return 0, fmt.Errorf("notification: list due: %w", err)
-	}
-	delivered := 0
 	now := time.Now().UTC()
-	for _, n := range due {
-		if !s.breaker.allow(now) {
-			if err := s.store.DeferAttempt(ctx, n.ID, now.Add(s.breaker.deferral(now))); err != nil {
-				return delivered, fmt.Errorf("notification: defer attempt: %w", err)
+	delivered := 0
+	err := s.store.WithDue(ctx, now, batch, func(locked DeliveryStore, due []domain.Notification) error {
+		for _, n := range due {
+			if !s.breaker.allow(now) {
+				if err := locked.DeferAttempt(ctx, n.ID, now.Add(s.breaker.deferral(now))); err != nil {
+					return fmt.Errorf("notification: defer attempt: %w", err)
+				}
+				continue
 			}
-			continue
-		}
-		attempts := n.Attempts + 1
-		sendErr := s.deliver(ctx, sender, n)
-		if sendErr == nil {
-			s.breaker.success()
-			if err := s.store.MarkSent(ctx, n.ID, attempts); err != nil {
-				return delivered, fmt.Errorf("notification: mark sent: %w", err)
+			attempts := n.Attempts + 1
+			sendErr := s.deliver(ctx, sender, n)
+			if sendErr == nil {
+				s.breaker.success()
+				if err := locked.MarkSent(ctx, n.ID, attempts); err != nil {
+					return fmt.Errorf("notification: mark sent: %w", err)
+				}
+				metrics.IncNotification(string(domain.StatusSent))
+				delivered++
+				continue
 			}
-			metrics.IncNotification(string(domain.StatusSent))
-			delivered++
-			continue
-		}
-		s.breaker.failure(time.Now().UTC())
-		if !domain.Retryable(sendErr) || attempts >= maxAttempts {
-			if err := s.store.MarkFailed(ctx, n.ID, attempts, sendErr.Error()); err != nil {
-				return delivered, fmt.Errorf("notification: mark failed: %w", err)
+			s.breaker.failure(time.Now().UTC())
+			if !domain.Retryable(sendErr) || attempts >= maxAttempts {
+				if err := locked.MarkFailed(ctx, n.ID, attempts, sendErr.Error()); err != nil {
+					return fmt.Errorf("notification: mark failed: %w", err)
+				}
+				metrics.IncNotification(string(domain.StatusFailed))
+				continue
 			}
-			metrics.IncNotification(string(domain.StatusFailed))
-			continue
+			nextAttemptAt := time.Now().UTC().Add(backoff(attempts))
+			if err := locked.RecordAttempt(ctx, n.ID, attempts, sendErr.Error(), nextAttemptAt); err != nil {
+				return fmt.Errorf("notification: record attempt: %w", err)
+			}
+			metrics.IncNotification(string(domain.StatusPending))
 		}
-		nextAttemptAt := time.Now().UTC().Add(backoff(attempts))
-		if err := s.store.RecordAttempt(ctx, n.ID, attempts, sendErr.Error(), nextAttemptAt); err != nil {
-			return delivered, fmt.Errorf("notification: record attempt: %w", err)
-		}
-		metrics.IncNotification(string(domain.StatusPending))
+		return nil
+	})
+	if err != nil {
+		return delivered, fmt.Errorf("notification: deliver due: %w", err)
 	}
 	return delivered, nil
 }
@@ -92,7 +94,6 @@ func (s *Service) deliver(ctx context.Context, sender Sender, n domain.Notificat
 	defer cancel()
 	return sender.Send(attemptCtx, n)
 }
-
 
 // RunDelivery sweeps due notifications immediately and then on every tick
 // until ctx is cancelled.

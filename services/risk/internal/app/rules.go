@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/rohmantr/saga-pattern/pkg/money"
 	"github.com/rohmantr/saga-pattern/pkg/reason"
 	"github.com/rohmantr/saga-pattern/services/risk/internal/domain"
 )
@@ -52,6 +53,9 @@ func ValidateSeed(ctx context.Context, lister RuleLister) error {
 				continue
 			}
 			found = true
+			if !row.Enabled {
+				break
+			}
 			if err := validateParams(code, row.Params); err != nil {
 				return fmt.Errorf("risk: rule %q: %w", code, err)
 			}
@@ -109,8 +113,8 @@ func parseDailyLimit(raw []byte) (dailyLimitParams, error) {
 // ruleSet holds the enabled rules with valid params; disabled or invalid rows
 // are skipped so a bad row degrades to "rule off", never to a bad decision.
 type ruleSet struct {
-	maxPerTx   *maxPerTxParams
-	dailyLimit *dailyLimitParams
+	maxPerTx   *money.Amount
+	dailyLimit *money.Amount
 	velocity   *velocityParams
 }
 
@@ -123,11 +127,13 @@ func loadRules(rows []domain.RiskRule) ruleSet {
 		switch row.Code {
 		case codeMaxPerTx:
 			if p, err := parseMaxPerTx(row.Params); err == nil {
-				rs.maxPerTx = &p
+				amount := money.Amount(p.AmountMinor)
+				rs.maxPerTx = &amount
 			}
 		case codeDailyLimit:
 			if p, err := parseDailyLimit(row.Params); err == nil {
-				rs.dailyLimit = &p
+				amount := money.Amount(p.AmountMinor)
+				rs.dailyLimit = &amount
 			}
 		case codeVelocity:
 			var p velocityParams
@@ -141,12 +147,12 @@ func loadRules(rows []domain.RiskRule) ruleSet {
 
 // breached returns the codes of every active rule the transfer exceeds, in
 // priority order (MAX_PER_TX, then DAILY_LIMIT, then VELOCITY).
-func (rs ruleSet) breached(amount, spentToday, recentCount int64) []string {
+func (rs ruleSet) breached(amount, spentToday money.Amount, recentCount int64) []string {
 	var hit []string
-	if rs.maxPerTx != nil && amount > rs.maxPerTx.AmountMinor {
+	if rs.maxPerTx != nil && amount > *rs.maxPerTx {
 		hit = append(hit, codeMaxPerTx)
 	}
-	if rs.dailyLimit != nil && spentToday+amount > rs.dailyLimit.AmountMinor {
+	if total, err := spentToday.Add(amount); err == nil && rs.dailyLimit != nil && total > *rs.dailyLimit {
 		hit = append(hit, codeDailyLimit)
 	}
 	if rs.velocity != nil && recentCount >= rs.velocity.MaxCount {

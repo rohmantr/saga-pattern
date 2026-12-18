@@ -1,5 +1,7 @@
 package app_test
 
+// Consumer tests pin FR-NTF-01 and FR-NTF-02, TRD v1 §4.6.
+
 import (
 	"context"
 	"testing"

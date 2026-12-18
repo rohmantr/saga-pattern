@@ -1,5 +1,8 @@
 package app_test
 
+// Risk handler tests pin FR-RSK-01 (limit per transaksi), FR-RSK-02 (velocity),
+// FR-RSK-03 (reason_code) and FR-RSK-04 (ubah aturan tanpa deploy), TRD v1 §4.4.
+
 import (
 	"context"
 	"sync"

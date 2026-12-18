@@ -2,6 +2,9 @@ package app
 
 import "time"
 
+// DefaultBreakerCooldown is how long delivery is held once the breaker opens.
+const DefaultBreakerCooldown = 30 * time.Second
+
 // breakerFailureThreshold is the number of consecutive failures that opens the
 // breaker for one target.
 const breakerFailureThreshold = 5

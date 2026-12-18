@@ -9,7 +9,7 @@ import (
 	"github.com/rohmantr/saga-pattern/pkg/httpx"
 )
 
-// New builds the M5 notification surface: health, readiness and metrics only.
+// New builds the health and readiness endpoints; /metrics is mounted by main.
 func New(ready func(context.Context) error) http.Handler {
 	r := chi.NewRouter()
 	r.Use(httpx.RequestID)

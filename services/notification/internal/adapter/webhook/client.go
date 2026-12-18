@@ -76,7 +76,7 @@ func (s *Sender) Send(ctx context.Context, n domain.Notification) error {
 	if s.url == "" {
 		s.log.Info("notification logged: no webhook target",
 			"event_id", n.EventID, "event_type", n.EventType, "transfer_id", n.TransferID,
-			"status", n.Outcome(), "payload", string(body))
+			"status", n.Outcome())
 		return nil
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.url, bytes.NewReader(body))

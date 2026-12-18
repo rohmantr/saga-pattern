@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/rohmantr/saga-pattern/pkg/idempotency"
+	"github.com/rohmantr/saga-pattern/pkg/money"
 	"github.com/rohmantr/saga-pattern/pkg/outbox"
 	"github.com/rohmantr/saga-pattern/services/risk/internal/domain"
 )
@@ -16,7 +17,7 @@ import (
 type Tx interface {
 	idempotency.Tx
 	LockSenderAccount(ctx context.Context, senderID uuid.UUID) error
-	ApprovedToday(ctx context.Context, senderID uuid.UUID) (int64, error)
+	ApprovedToday(ctx context.Context, senderID uuid.UUID) (money.Amount, error)
 	DecisionsSince(ctx context.Context, senderID uuid.UUID, since time.Time) (int64, error)
 	InsertDecision(ctx context.Context, d domain.RiskDecision) (bool, error)
 	ListRules(ctx context.Context) ([]domain.RiskRule, error)

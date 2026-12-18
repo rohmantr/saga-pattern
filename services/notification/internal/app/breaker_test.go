@@ -61,7 +61,7 @@ func TestBreakerHalfOpenAdmitsOneProbe(t *testing.T) {
 	if b.allow(after) {
 		t.Fatal("allow after a failed probe = true, want false")
 	}
-	if b.allow(after.Add(30 * time.Second)) == false {
+	if b.allow(after.Add(30*time.Second)) == false {
 		t.Fatal("allow after another cooldown = false, want a probe again")
 	}
 }

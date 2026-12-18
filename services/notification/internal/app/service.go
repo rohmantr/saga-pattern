@@ -42,12 +42,8 @@ func (s *Service) HandleTransferResult() idempotency.Handler[Tx] {
 		n.Status = domain.StatusPending
 		n.NextAttemptAt = time.Now().UTC()
 		n.CreatedAt = n.NextAttemptAt
-		inserted, err := tx.InsertNotification(ctx, n)
-		if err != nil {
+		if _, err := tx.InsertNotification(ctx, n); err != nil {
 			return nil, idempotency.OutcomeRetryable, fmt.Errorf("notification: insert: %w", err)
-		}
-		if !inserted {
-			return nil, idempotency.OutcomeOK, nil
 		}
 		return nil, idempotency.OutcomeOK, nil
 	}

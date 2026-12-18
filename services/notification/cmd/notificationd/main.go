@@ -61,7 +61,7 @@ func run() error {
 	}
 
 	store := postgres.New(pool)
-	svc := app.New(store, cfg.BreakerCooldown)
+	svc := app.New(store, app.DefaultBreakerCooldown)
 	sender := webhook.New(cfg.WebhookURL, log)
 
 	nc, err := eventbus.Connect(ctx, cfg.EventBus.NATSURL)

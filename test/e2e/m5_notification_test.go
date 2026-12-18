@@ -1,5 +1,7 @@
 package e2e_test
 
+// E2E notification tests pin FR-NTF-01 and FR-NTF-02, TRD v1 §4.6.
+
 import (
 	"context"
 	"encoding/json"
@@ -369,4 +371,3 @@ func TestNotificationTransientFailureRecovers(t *testing.T) {
 		t.Errorf("target attempts = %d, want 2", got)
 	}
 }
-

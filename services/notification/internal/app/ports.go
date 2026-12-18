@@ -17,9 +17,20 @@ type Tx interface {
 	InsertNotification(ctx context.Context, n domain.Notification) (bool, error)
 }
 
+// DeliveryStore mutates the notifications locked by WithDue; it is the same
+// store, bound to the batch transaction.
+type DeliveryStore interface {
+	MarkSent(ctx context.Context, id uuid.UUID, attempts int) error
+	MarkFailed(ctx context.Context, id uuid.UUID, attempts int, lastError string) error
+	RecordAttempt(ctx context.Context, id uuid.UUID, attempts int, lastError string, nextAttemptAt time.Time) error
+	DeferAttempt(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time) error
+}
+
 type Store interface {
 	idempotency.Store[Tx]
-	ListDue(ctx context.Context, now time.Time, limit int) ([]domain.Notification, error)
+	// WithDue locks the due notifications with FOR UPDATE SKIP LOCKED for the
+	// whole callback, so concurrent workers cannot pick the same rows.
+	WithDue(ctx context.Context, now time.Time, limit int, fn func(DeliveryStore, []domain.Notification) error) error
 	MarkSent(ctx context.Context, id uuid.UUID, attempts int) error
 	MarkFailed(ctx context.Context, id uuid.UUID, attempts int, lastError string) error
 	RecordAttempt(ctx context.Context, id uuid.UUID, attempts int, lastError string, nextAttemptAt time.Time) error

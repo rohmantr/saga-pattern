@@ -1,5 +1,8 @@
 package app_test
 
+// Delivery tests pin FR-NTF-01 (notifikasi transfer) and FR-NTF-02 (idempoten
+// dengan retry backoff), TRD v1 §4.6.
+
 import (
 	"bytes"
 	"context"

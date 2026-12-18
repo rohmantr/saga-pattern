@@ -16,9 +16,10 @@ import (
 
 type Store struct {
 	pool *pgxpool.Pool
+	q    *sqlc.Queries
 }
 
-func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
+func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool, q: sqlc.New(pool)} }
 
 // RunTx retries the whole transaction on serialization failure and deadlock.
 func (s *Store) RunTx(ctx context.Context, fn func(app.Tx) error) error {
@@ -60,30 +61,40 @@ func (s *Store) RunIdempotentTx(ctx context.Context, fn func(app.Tx) error) erro
 	return s.RunTx(ctx, fn)
 }
 
-func (s *Store) ListDue(ctx context.Context, now time.Time, limit int) ([]domain.Notification, error) {
-	rows, err := sqlc.New(s.pool).ListDueNotifications(ctx, sqlc.ListDueNotificationsParams{
+func (s *Store) WithDue(ctx context.Context, now time.Time, limit int, fn func(app.DeliveryStore, []domain.Notification) error) error {
+	pgxTx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = pgxTx.Rollback(context.WithoutCancel(ctx)) }()
+
+	q := sqlc.New(pgxTx)
+	rows, err := q.ListDueNotifications(ctx, sqlc.ListDueNotificationsParams{
 		NextAttemptAt: now,
 		Column1:       int64(limit),
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
-	out := make([]domain.Notification, 0, len(rows))
+	due := make([]domain.Notification, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, toNotification(row))
+		due = append(due, toNotification(row))
 	}
-	return out, nil
+	if err := fn(&Store{q: q}, due); err != nil {
+		return err
+	}
+	return pgxTx.Commit(ctx)
 }
 
 func (s *Store) MarkSent(ctx context.Context, id uuid.UUID, attempts int) error {
-	return sqlc.New(s.pool).MarkNotificationSent(ctx, sqlc.MarkNotificationSentParams{
+	return s.q.MarkNotificationSent(ctx, sqlc.MarkNotificationSentParams{
 		ID:       id,
 		Attempts: int64(attempts),
 	})
 }
 
 func (s *Store) MarkFailed(ctx context.Context, id uuid.UUID, attempts int, lastError string) error {
-	return sqlc.New(s.pool).MarkNotificationFailed(ctx, sqlc.MarkNotificationFailedParams{
+	return s.q.MarkNotificationFailed(ctx, sqlc.MarkNotificationFailedParams{
 		ID:        id,
 		Attempts:  int64(attempts),
 		LastError: lastError,
@@ -91,7 +102,7 @@ func (s *Store) MarkFailed(ctx context.Context, id uuid.UUID, attempts int, last
 }
 
 func (s *Store) RecordAttempt(ctx context.Context, id uuid.UUID, attempts int, lastError string, nextAttemptAt time.Time) error {
-	return sqlc.New(s.pool).RecordNotificationAttempt(ctx, sqlc.RecordNotificationAttemptParams{
+	return s.q.RecordNotificationAttempt(ctx, sqlc.RecordNotificationAttemptParams{
 		ID:            id,
 		Attempts:      int64(attempts),
 		LastError:     lastError,
@@ -100,7 +111,7 @@ func (s *Store) RecordAttempt(ctx context.Context, id uuid.UUID, attempts int, l
 }
 
 func (s *Store) DeferAttempt(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time) error {
-	return sqlc.New(s.pool).DeferNotificationAttempt(ctx, sqlc.DeferNotificationAttemptParams{
+	return s.q.DeferNotificationAttempt(ctx, sqlc.DeferNotificationAttemptParams{
 		ID:            id,
 		NextAttemptAt: nextAttemptAt,
 	})

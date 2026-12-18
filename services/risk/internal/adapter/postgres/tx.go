@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/rohmantr/saga-pattern/pkg/money"
 	"github.com/rohmantr/saga-pattern/pkg/outbox"
 	"github.com/rohmantr/saga-pattern/services/risk/internal/adapter/postgres/sqlc"
 	"github.com/rohmantr/saga-pattern/services/risk/internal/domain"
@@ -20,8 +21,9 @@ func (t *tx) LockSenderAccount(ctx context.Context, senderID uuid.UUID) error {
 	return t.q.LockRiskAccount(ctx, senderID.String())
 }
 
-func (t *tx) ApprovedToday(ctx context.Context, senderID uuid.UUID) (int64, error) {
-	return t.q.SumApprovedToday(ctx, senderID)
+func (t *tx) ApprovedToday(ctx context.Context, senderID uuid.UUID) (money.Amount, error) {
+	sum, err := t.q.SumApprovedToday(ctx, senderID)
+	return money.Amount(sum), err
 }
 
 func (t *tx) DecisionsSince(ctx context.Context, senderID uuid.UUID, since time.Time) (int64, error) {

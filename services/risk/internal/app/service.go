@@ -44,8 +44,8 @@ func (s *Service) HandleTransferInitiated() idempotency.Handler[Tx] {
 		if err != nil || senderID == uuid.Nil {
 			return nil, idempotency.OutcomePoison, fmt.Errorf("risk: invalid sender_account_id: %w", err)
 		}
-		amount := in.GetAmountMinor()
-		if amount <= 0 {
+		amount := money.Amount(in.GetAmountMinor())
+		if amount.IsNegative() || amount == 0 {
 			return nil, idempotency.OutcomePoison, errors.New("risk: amount_minor must be > 0")
 		}
 		currency := domain.Currency(in.GetCurrency())
@@ -66,7 +66,7 @@ func (s *Service) HandleTransferInitiated() idempotency.Handler[Tx] {
 			return nil, idempotency.OutcomeRetryable, fmt.Errorf("risk: load rules: %w", err)
 		}
 		rules := loadRules(rows)
-		var spentToday int64
+		var spentToday money.Amount
 		if rules.dailyLimit != nil {
 			spentToday, err = tx.ApprovedToday(ctx, senderID)
 			if err != nil {
@@ -86,7 +86,7 @@ func (s *Service) HandleTransferInitiated() idempotency.Handler[Tx] {
 			ID:              decisionID,
 			TransferID:      transferID,
 			SenderAccountID: senderID,
-			Amount:          money.Amount(amount),
+			Amount:          amount,
 			Currency:        currency,
 			Decision:        domain.DecisionApproved,
 			RulesHit:        rulesHit,

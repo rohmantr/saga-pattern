@@ -1,5 +1,7 @@
 package e2e_test
 
+// E2E risk tests pin FR-RSK-01 and FR-RSK-02, TRD v1 §4.4.
+
 import (
 	"context"
 	"testing"
