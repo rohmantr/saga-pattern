@@ -16,7 +16,6 @@ import (
 	"github.com/rohmantr/saga-pattern/pkg/metrics"
 	"github.com/rohmantr/saga-pattern/pkg/money"
 	"github.com/rohmantr/saga-pattern/pkg/outbox"
-	"github.com/rohmantr/saga-pattern/pkg/reason"
 	"github.com/rohmantr/saga-pattern/services/risk/internal/domain"
 )
 
@@ -57,11 +56,24 @@ func (s *Service) HandleTransferInitiated() idempotency.Handler[Tx] {
 		if err != nil {
 			return nil, idempotency.OutcomeRetryable, err
 		}
+		// Serialize decisions per sender so parallel transfers cannot both fit
+		// under the remaining daily budget.
+		if err := tx.LockSenderAccount(ctx, senderID); err != nil {
+			return nil, idempotency.OutcomeRetryable, fmt.Errorf("risk: lock sender account: %w", err)
+		}
 		rows, err := tx.ListRules(ctx)
 		if err != nil {
 			return nil, idempotency.OutcomeRetryable, fmt.Errorf("risk: load rules: %w", err)
 		}
-		rulesHit := loadRules(rows).breached(amount)
+		rules := loadRules(rows)
+		var spentToday int64
+		if rules.dailyLimit != nil {
+			spentToday, err = tx.ApprovedToday(ctx, senderID)
+			if err != nil {
+				return nil, idempotency.OutcomeRetryable, fmt.Errorf("risk: sum approved today: %w", err)
+			}
+		}
+		rulesHit := rules.breached(amount, spentToday)
 		decision := domain.RiskDecision{
 			ID:              decisionID,
 			TransferID:      transferID,
@@ -74,7 +86,7 @@ func (s *Service) HandleTransferInitiated() idempotency.Handler[Tx] {
 		}
 		if len(rulesHit) > 0 {
 			decision.Decision = domain.DecisionRejected
-			decision.ReasonCode = reason.MaxPerTxExceeded
+			decision.ReasonCode = reasonFor(rulesHit)
 		}
 		inserted, err := tx.InsertDecision(ctx, decision)
 		if err != nil {
