@@ -21,6 +21,7 @@ type Store interface {
 	idempotency.Store[Tx]
 	ListDue(ctx context.Context, now time.Time, limit int) ([]domain.Notification, error)
 	MarkSent(ctx context.Context, id uuid.UUID, attempts int) error
+	MarkFailed(ctx context.Context, id uuid.UUID, attempts int, lastError string) error
 	RecordAttempt(ctx context.Context, id uuid.UUID, attempts int, lastError string, nextAttemptAt time.Time) error
 }
 

@@ -14,11 +14,17 @@ FROM notifications
 WHERE status = 'PENDING'
   AND next_attempt_at <= $2
 ORDER BY next_attempt_at, id
-LIMIT $1::bigint;
+LIMIT $1::bigint
+FOR UPDATE SKIP LOCKED;
 
 -- name: MarkNotificationSent :exec
 UPDATE notifications
 SET status = 'SENT', attempts = $2, last_error = ''
+WHERE id = $1 AND status = 'PENDING';
+
+-- name: MarkNotificationFailed :exec
+UPDATE notifications
+SET status = 'FAILED', attempts = $2, last_error = $3
 WHERE id = $1 AND status = 'PENDING';
 
 -- name: RecordNotificationAttempt :exec

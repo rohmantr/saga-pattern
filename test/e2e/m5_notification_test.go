@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -288,5 +289,83 @@ func TestNotificationDownTransferUnaffected(t *testing.T) {
 	assertPostCount(t, hook, 1)
 	if body, _ := decodeBody(t, hook.all()[0].body); body.TransferID != transferID.String() {
 		t.Errorf("transfer_id = %s, want %s", body.TransferID, transferID)
+	}
+}
+
+// A target that fails transiently recovers on its own: the retry worker sends
+// the same notification again and it ends SENT without operator action.
+func TestNotificationTransientFailureRecovers(t *testing.T) {
+	if testing.Short() {
+		t.Skip("e2e starts services and containers")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+
+	var hits int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if atomic.AddInt32(&hits, 1) == 1 {
+			http.Error(w, "boom", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	t.Cleanup(target.Close)
+
+	pool, notificationDSN := notificationDB(t)
+	natsURL := testdb.NATS(t)
+	startNotification(t, ctx, notificationDSN, natsURL,
+		map[string]string{"NOTIFICATION_WEBHOOK_URL": target.URL})
+
+	nc, err := nats.Connect(natsURL)
+	if err != nil {
+		t.Fatalf("nats connect: %v", err)
+	}
+	defer nc.Close()
+	js, err := jetstream.New(nc)
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+
+	transferID := uuid.Must(uuid.NewV7())
+	eventID := uuid.Must(uuid.NewV7())
+	_, raw, err := eventbus.NewEnvelope(eventID, "transfer.completed", 1, "transfer-service",
+		transferID, transferID, "", "", &pb.TransferCompleted{
+			TransferId:        transferID.String(),
+			SenderAccountId:   uuid.Must(uuid.NewV7()).String(),
+			ReceiverAccountId: uuid.Must(uuid.NewV7()).String(),
+			AmountMinor:       150_000,
+			Currency:          "IDR",
+		})
+	if err != nil {
+		t.Fatalf("envelope: %v", err)
+	}
+	if err := eventbus.PublishRaw(ctx, js, eventbus.SubjectTransferCompleted, uuid.NewString(), raw, nil); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+
+	var status string
+	var attempts int64
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if err := pool.QueryRow(ctx, "SELECT status, attempts FROM notifications WHERE transfer_id = $1", transferID).
+			Scan(&status, &attempts); err != nil {
+			t.Fatalf("notification row: %v", err)
+		}
+		if status == "SENT" {
+			break
+		}
+		if status == "FAILED" {
+			t.Fatalf("status = FAILED after %d attempts, want a retry to reach SENT", attempts)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("status = %s after %d attempts, want SENT", status, attempts)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if attempts != 2 {
+		t.Errorf("attempts = %d, want 2", attempts)
+	}
+	if got := atomic.LoadInt32(&hits); got != 2 {
+		t.Errorf("target attempts = %d, want 2", got)
 	}
 }

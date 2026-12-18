@@ -68,6 +68,7 @@ WHERE status = 'PENDING'
   AND next_attempt_at <= $2
 ORDER BY next_attempt_at, id
 LIMIT $1::bigint
+FOR UPDATE SKIP LOCKED
 `
 
 type ListDueNotificationsParams struct {
@@ -108,6 +109,23 @@ func (q *Queries) ListDueNotifications(ctx context.Context, arg ListDueNotificat
 		return nil, err
 	}
 	return items, nil
+}
+
+const markNotificationFailed = `-- name: MarkNotificationFailed :exec
+UPDATE notifications
+SET status = 'FAILED', attempts = $2, last_error = $3
+WHERE id = $1 AND status = 'PENDING'
+`
+
+type MarkNotificationFailedParams struct {
+	ID        uuid.UUID
+	Attempts  int64
+	LastError string
+}
+
+func (q *Queries) MarkNotificationFailed(ctx context.Context, arg MarkNotificationFailedParams) error {
+	_, err := q.db.Exec(ctx, markNotificationFailed, arg.ID, arg.Attempts, arg.LastError)
+	return err
 }
 
 const markNotificationSent = `-- name: MarkNotificationSent :exec

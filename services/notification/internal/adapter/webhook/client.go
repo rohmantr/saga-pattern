@@ -71,7 +71,7 @@ func newPayload(n domain.Notification) payload {
 func (s *Sender) Send(ctx context.Context, n domain.Notification) error {
 	body, err := json.Marshal(newPayload(n))
 	if err != nil {
-		return fmt.Errorf("webhook: encode %s: %w", n.EventID, err)
+		return &domain.DeliveryError{Err: fmt.Errorf("webhook: encode %s: %w", n.EventID, err)}
 	}
 	if s.url == "" {
 		s.log.Info("notification logged: no webhook target",
@@ -87,12 +87,15 @@ func (s *Sender) Send(ctx context.Context, n domain.Notification) error {
 	req.Header.Set("X-Event-Id", n.EventID.String())
 	res, err := s.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("webhook: post: %w", err)
+		return &domain.DeliveryError{Err: fmt.Errorf("webhook: post: %w", err)}
 	}
 	defer func() { _ = res.Body.Close() }()
 	snippet, _ := io.ReadAll(io.LimitReader(res.Body, MaxBody))
 	if res.StatusCode >= 200 && res.StatusCode <= 299 {
 		return nil
 	}
-	return fmt.Errorf("webhook: target returned %d: %s", res.StatusCode, bytes.TrimSpace(snippet))
+	return &domain.DeliveryError{
+		StatusCode: res.StatusCode,
+		Err:        fmt.Errorf("webhook: target returned %d: %s", res.StatusCode, bytes.TrimSpace(snippet)),
+	}
 }
