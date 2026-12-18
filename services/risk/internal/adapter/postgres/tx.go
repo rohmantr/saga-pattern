@@ -37,6 +37,14 @@ func (t *tx) InsertDecision(ctx context.Context, d domain.RiskDecision) (bool, e
 	return rows > 0, nil
 }
 
+func (t *tx) ListRules(ctx context.Context) ([]domain.RiskRule, error) {
+	rows, err := t.q.ListRules(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return toRules(rows), nil
+}
+
 func (t *tx) InsertOutbox(ctx context.Context, e outbox.Event) error {
 	headers := []byte("{}")
 	if len(e.Headers) > 0 {

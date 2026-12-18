@@ -21,6 +21,13 @@ const (
 	DecisionRejected Decision = "REJECTED"
 )
 
+// RiskRule is one configurable check stored in risk_rules.
+type RiskRule struct {
+	Code    string
+	Params  []byte
+	Enabled bool
+}
+
 // RiskDecision is the auditable outcome of evaluating one transfer.
 type RiskDecision struct {
 	ID              uuid.UUID

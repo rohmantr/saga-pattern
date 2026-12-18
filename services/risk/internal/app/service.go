@@ -16,6 +16,7 @@ import (
 	"github.com/rohmantr/saga-pattern/pkg/metrics"
 	"github.com/rohmantr/saga-pattern/pkg/money"
 	"github.com/rohmantr/saga-pattern/pkg/outbox"
+	"github.com/rohmantr/saga-pattern/pkg/reason"
 	"github.com/rohmantr/saga-pattern/services/risk/internal/domain"
 )
 
@@ -27,9 +28,9 @@ type Service struct {
 
 func New(store Store) *Service { return &Service{store: store} }
 
-// HandleTransferInitiated records one APPROVED decision per transfer. Rule
-// evaluation lands in BND-022 tickets 02-04; here the decision is always
-// approved with empty reason and rules_hit.
+// HandleTransferInitiated records exactly one risk decision per transfer,
+// reading the rules from risk_rules on every event and rejecting with the
+// canonical reason of the first breached rule.
 func (s *Service) HandleTransferInitiated() idempotency.Handler[Tx] {
 	return func(ctx context.Context, tx Tx, ev idempotency.Event) ([]outbox.Event, idempotency.Outcome, error) {
 		var in pb.TransferInitiated
@@ -56,6 +57,11 @@ func (s *Service) HandleTransferInitiated() idempotency.Handler[Tx] {
 		if err != nil {
 			return nil, idempotency.OutcomeRetryable, err
 		}
+		rows, err := tx.ListRules(ctx)
+		if err != nil {
+			return nil, idempotency.OutcomeRetryable, fmt.Errorf("risk: load rules: %w", err)
+		}
+		rulesHit := loadRules(rows).breached(amount)
 		decision := domain.RiskDecision{
 			ID:              decisionID,
 			TransferID:      transferID,
@@ -63,7 +69,12 @@ func (s *Service) HandleTransferInitiated() idempotency.Handler[Tx] {
 			Amount:          money.Amount(amount),
 			Currency:        currency,
 			Decision:        domain.DecisionApproved,
+			RulesHit:        rulesHit,
 			CreatedAt:       time.Now().UTC(),
+		}
+		if len(rulesHit) > 0 {
+			decision.Decision = domain.DecisionRejected
+			decision.ReasonCode = reason.MaxPerTxExceeded
 		}
 		inserted, err := tx.InsertDecision(ctx, decision)
 		if err != nil {
@@ -73,7 +84,12 @@ func (s *Service) HandleTransferInitiated() idempotency.Handler[Tx] {
 			return nil, idempotency.OutcomeOK, nil
 		}
 
-		outEv, err := buildApproved(decision, ev)
+		var outEv outbox.Event
+		if decision.Decision == domain.DecisionRejected {
+			outEv, err = buildRejected(decision, ev)
+		} else {
+			outEv, err = buildApproved(decision, ev)
+		}
 		if err != nil {
 			return nil, idempotency.OutcomeRetryable, err
 		}
@@ -119,6 +135,39 @@ func buildApproved(decision domain.RiskDecision, ev idempotency.Event) (outbox.E
 		return outbox.Event{}, err
 	}
 	out, err := outbox.NewEvent("risk", decision.TransferID, eventbus.SubjectRiskApproved, raw, map[string]string{
+		eventbus.HeaderTraceparent:   ev.TraceID,
+		eventbus.HeaderCorrelationID: decision.TransferID.String(),
+	})
+	if err != nil {
+		return outbox.Event{}, err
+	}
+	out.ID = evID
+	return out, nil
+}
+
+func buildRejected(decision domain.RiskDecision, ev idempotency.Event) (outbox.Event, error) {
+	evID, err := domain.NewID()
+	if err != nil {
+		return outbox.Event{}, err
+	}
+	_, raw, err := eventbus.NewEnvelope(
+		evID,
+		"risk.rejected",
+		1,
+		riskProducer,
+		decision.TransferID,
+		decision.TransferID,
+		ev.ID.String(),
+		ev.TraceID,
+		&pb.RiskRejected{
+			TransferId: decision.TransferID.String(),
+			ReasonCode: decision.ReasonCode,
+		},
+	)
+	if err != nil {
+		return outbox.Event{}, err
+	}
+	out, err := outbox.NewEvent("risk", decision.TransferID, eventbus.SubjectRiskRejected, raw, map[string]string{
 		eventbus.HeaderTraceparent:   ev.TraceID,
 		eventbus.HeaderCorrelationID: decision.TransferID.String(),
 	})
