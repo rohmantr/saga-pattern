@@ -51,10 +51,18 @@ func (s *Service) RunDeliveryOnce(ctx context.Context, sender Sender, batch int)
 		return 0, fmt.Errorf("notification: list due: %w", err)
 	}
 	delivered := 0
+	now := time.Now().UTC()
 	for _, n := range due {
+		if !s.breaker.allow(now) {
+			if err := s.store.DeferAttempt(ctx, n.ID, now.Add(s.breaker.deferral(now))); err != nil {
+				return delivered, fmt.Errorf("notification: defer attempt: %w", err)
+			}
+			continue
+		}
 		attempts := n.Attempts + 1
 		sendErr := s.deliver(ctx, sender, n)
 		if sendErr == nil {
+			s.breaker.success()
 			if err := s.store.MarkSent(ctx, n.ID, attempts); err != nil {
 				return delivered, fmt.Errorf("notification: mark sent: %w", err)
 			}
@@ -62,6 +70,7 @@ func (s *Service) RunDeliveryOnce(ctx context.Context, sender Sender, batch int)
 			delivered++
 			continue
 		}
+		s.breaker.failure(time.Now().UTC())
 		if !domain.Retryable(sendErr) || attempts >= maxAttempts {
 			if err := s.store.MarkFailed(ctx, n.ID, attempts, sendErr.Error()); err != nil {
 				return delivered, fmt.Errorf("notification: mark failed: %w", err)

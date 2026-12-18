@@ -14,8 +14,9 @@ type Config struct {
 	AppEnv       string
 	LogLevel     string
 	WebhookURL   string
-	ScanInterval time.Duration
-	ScanBatch    int
+	ScanInterval    time.Duration
+	ScanBatch       int
+	BreakerCooldown time.Duration
 	EventBus     eventbus.Config
 }
 
@@ -39,6 +40,9 @@ func Load() (Config, error) {
 	}
 	if cfg.ScanBatch <= 0 {
 		return Config{}, errors.New("config: NOTIFICATION_SCAN_BATCH must be > 0")
+	}
+	if cfg.BreakerCooldown, err = config.PositiveDuration("NOTIFICATION_BREAKER_COOLDOWN", 30*time.Second); err != nil {
+		return Config{}, err
 	}
 	ebCfg, err := eventbus.LoadConfig()
 	if err != nil {

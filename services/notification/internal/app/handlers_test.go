@@ -59,7 +59,7 @@ func newFixture(t *testing.T) fixture {
 	return fixture{
 		pool:      pool,
 		store:     store,
-		svc:       app.New(store),
+		svc:       app.New(store, time.Millisecond),
 		transfer:  transferID,
 		sender:    senderID,
 		receiver:  receiverID,

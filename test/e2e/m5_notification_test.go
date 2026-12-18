@@ -369,3 +369,4 @@ func TestNotificationTransientFailureRecovers(t *testing.T) {
 		t.Errorf("target attempts = %d, want 2", got)
 	}
 }
+

@@ -23,6 +23,7 @@ type Store interface {
 	MarkSent(ctx context.Context, id uuid.UUID, attempts int) error
 	MarkFailed(ctx context.Context, id uuid.UUID, attempts int, lastError string) error
 	RecordAttempt(ctx context.Context, id uuid.UUID, attempts int, lastError string, nextAttemptAt time.Time) error
+	DeferAttempt(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time) error
 }
 
 // Sender posts one notification to the webhook target; a nil error means the

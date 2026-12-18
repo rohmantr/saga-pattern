@@ -18,6 +18,7 @@ import (
 
 	"github.com/rohmantr/saga-pattern/pkg/eventbus"
 	"github.com/rohmantr/saga-pattern/services/notification/internal/adapter/webhook"
+	"github.com/rohmantr/saga-pattern/services/notification/internal/app"
 	"github.com/rohmantr/saga-pattern/services/notification/internal/domain"
 )
 
@@ -375,4 +376,51 @@ func notificationCount(t *testing.T, status string) float64 {
 		}
 	}
 	return 0
+}
+
+// BND-023: after five consecutive failures the target is left alone and the
+// held notifications are deferred without spending an attempt.
+func TestDeliveryBreakerDefersWhenTargetKeepsFailing(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	for range 6 {
+		f.run(t, f.event(uuid.Must(uuid.NewV7()), eventbus.SubjectTransferCompleted, "transfer.completed", f.completed))
+	}
+
+	var posts int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&posts, 1)
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer target.Close()
+
+	svc := app.New(f.store, 30*time.Second)
+	sent, err := svc.RunDeliveryOnce(ctx, webhook.New(target.URL, slog.New(slog.NewJSONHandler(io.Discard, nil))), 10)
+	if err != nil {
+		t.Fatalf("delivery: %v", err)
+	}
+	if sent != 0 {
+		t.Errorf("delivered = %d, want 0", sent)
+	}
+	if got := atomic.LoadInt32(&posts); got != 5 {
+		t.Fatalf("target posts = %d, want 5: the breaker opens on the fifth failure", got)
+	}
+
+	var pending, untouched int
+	if err := f.pool.QueryRow(ctx,
+		"SELECT count(*) FILTER (WHERE status = 'PENDING'), count(*) FILTER (WHERE attempts = 0) FROM notifications").
+		Scan(&pending, &untouched); err != nil {
+		t.Fatalf("count notifications: %v", err)
+	}
+	if pending != 6 || untouched != 1 {
+		t.Errorf("pending/untouched = %d/%d, want 6/1", pending, untouched)
+	}
+
+	var next time.Time
+	if err := f.pool.QueryRow(ctx, "SELECT next_attempt_at FROM notifications WHERE attempts = 0").Scan(&next); err != nil {
+		t.Fatalf("next_attempt_at: %v", err)
+	}
+	if wait := time.Until(next); wait < 25*time.Second {
+		t.Errorf("deferred notification waits %s, want about the 30s cooldown", wait)
+	}
 }
