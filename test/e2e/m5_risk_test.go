@@ -12,6 +12,7 @@ import (
 
 	"github.com/rohmantr/saga-pattern/pkg/eventbus"
 	"github.com/rohmantr/saga-pattern/pkg/eventbus/pb"
+	"github.com/rohmantr/saga-pattern/pkg/reason"
 	"github.com/rohmantr/saga-pattern/pkg/testdb"
 )
 
@@ -70,6 +71,49 @@ func TestRiskDuplicateInitiatedOneDecision(t *testing.T) {
 	if n := scrapeMetric(t, ctx, riskAddr, "payflow_risk_decisions_total"); n < 1 {
 		t.Errorf("payflow_risk_decisions_total = %v, want >= 1", n)
 	}
+}
+
+// BND-022: an over-limit transfer ends FAILED(MAX_PER_TX_EXCEEDED) with no
+// balance change; a transfer at the limit still completes.
+func TestMaxPerTxRejectsOverLimit(t *testing.T) {
+	if testing.Short() {
+		t.Skip("e2e starts services and containers")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+
+	ledgerPool, ledgerDSN := ledgerDB(t)
+	riskPool, riskDSN := riskDB(t)
+	_, transferDSN := transferDB(t)
+	natsURL := testdb.NATS(t)
+	senderID, receiverID, owner := seedLedger(t, ctx, ledgerPool, 20_000_000)
+
+	startLedger(t, ctx, ledgerDSN, natsURL, nil)
+	startRisk(t, ctx, riskDSN, natsURL, nil)
+	transferAddr := startTransfer(t, ctx, transferDSN, natsURL, nil).addr
+
+	overID := createTransfer(t, ctx, transferAddr, owner, senderID, receiverID, "10000001")
+	detail := waitTransferDetail(t, ctx, transferAddr, owner, overID, "FAILED")
+	if detail.FailureReason == nil || *detail.FailureReason != reason.MaxPerTxExceeded {
+		t.Fatalf("failure_reason = %v, want %s", detail.FailureReason, reason.MaxPerTxExceeded)
+	}
+	wantBalance(t, ctx, ledgerPool, senderID, 20_000_000)
+	wantBalance(t, ctx, ledgerPool, receiverID, 0)
+	var decision, reasonCode string
+	var rulesHit []string
+	if err := riskPool.QueryRow(ctx, `
+		SELECT decision, reason_code, rules_hit FROM risk_decisions WHERE transfer_id = $1`, overID).
+		Scan(&decision, &reasonCode, &rulesHit); err != nil {
+		t.Fatalf("decision row: %v", err)
+	}
+	if decision != "REJECTED" || reasonCode != reason.MaxPerTxExceeded || len(rulesHit) != 1 || rulesHit[0] != "MAX_PER_TX" {
+		t.Errorf("decision/reason/rules_hit = %q/%q/%v, want REJECTED/%s/[MAX_PER_TX]", decision, reasonCode, rulesHit, reason.MaxPerTxExceeded)
+	}
+
+	atID := createTransfer(t, ctx, transferAddr, owner, senderID, receiverID, "10000000")
+	waitTransferDetail(t, ctx, transferAddr, owner, atID, "COMPLETED")
+	wantBalance(t, ctx, ledgerPool, senderID, 10_000_000)
+	wantBalance(t, ctx, ledgerPool, receiverID, 10_000_000)
 }
 
 func waitForCount(t *testing.T, ctx context.Context, pool *pgxpool.Pool, query string, want int, args ...any) {

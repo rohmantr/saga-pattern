@@ -61,6 +61,9 @@ func run() error {
 	}
 
 	store := postgres.New(pool)
+	if err := app.ValidateSeed(ctx, store); err != nil {
+		return err
+	}
 	svc := app.New(store)
 
 	nc, err := eventbus.Connect(ctx, cfg.EventBus.NATSURL)

@@ -12,6 +12,7 @@ import (
 	"github.com/rohmantr/saga-pattern/pkg/outbox"
 	"github.com/rohmantr/saga-pattern/services/risk/internal/adapter/postgres/sqlc"
 	"github.com/rohmantr/saga-pattern/services/risk/internal/app"
+	"github.com/rohmantr/saga-pattern/services/risk/internal/domain"
 )
 
 type Store struct {
@@ -58,6 +59,14 @@ func retryable(err error) bool {
 
 func (s *Store) RunIdempotentTx(ctx context.Context, fn func(app.Tx) error) error {
 	return s.RunTx(ctx, fn)
+}
+
+func (s *Store) ListRules(ctx context.Context) ([]domain.RiskRule, error) {
+	rows, err := sqlc.New(s.pool).ListRules(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return toRules(rows), nil
 }
 
 func (s *Store) RunRelayTx(ctx context.Context, fn func(outbox.RelayTx) error) error {
