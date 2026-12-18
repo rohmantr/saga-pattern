@@ -578,7 +578,7 @@ func assertOutboxSubjectCount(t *testing.T, ctx context.Context, pool *pgxpool.P
 	}
 }
 
-func riskDecisionCount(t *testing.T, decision string) float64 {
+func riskDecisionCount(t *testing.T, decision string) int {
 	t.Helper()
 	families, err := prometheus.DefaultGatherer.Gather()
 	if err != nil {
@@ -591,7 +591,7 @@ func riskDecisionCount(t *testing.T, decision string) float64 {
 		for _, m := range family.GetMetric() {
 			for _, l := range m.GetLabel() {
 				if l.GetName() == "decision" && l.GetValue() == decision {
-					return m.GetCounter().GetValue()
+					return int(m.GetCounter().GetValue())
 				}
 			}
 		}

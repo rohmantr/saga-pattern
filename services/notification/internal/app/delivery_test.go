@@ -360,7 +360,7 @@ func assertStatus(t *testing.T, ctx context.Context, f fixture, want domain.Stat
 	}
 }
 
-func notificationCount(t *testing.T, status string) float64 {
+func notificationCount(t *testing.T, status string) int {
 	t.Helper()
 	families, err := prometheus.DefaultGatherer.Gather()
 	if err != nil {
@@ -373,7 +373,7 @@ func notificationCount(t *testing.T, status string) float64 {
 		for _, m := range family.GetMetric() {
 			for _, l := range m.GetLabel() {
 				if l.GetName() == "status" && l.GetValue() == status {
-					return m.GetCounter().GetValue()
+					return int(m.GetCounter().GetValue())
 				}
 			}
 		}
