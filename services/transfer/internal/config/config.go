@@ -20,6 +20,8 @@ type Config struct {
 	TransferDeadline           time.Duration
 	IdempotencyTTL             time.Duration
 	IdempotencyCleanupInterval time.Duration
+	TimeoutScanInterval        time.Duration
+	TimeoutScanBatch           int
 	EventBus                   eventbus.Config
 	Outbox                     outbox.Config
 	RiskStubEnabled            bool
@@ -35,7 +37,7 @@ func Load() (Config, error) {
 	if cfg.DatabaseURL == "" {
 		return Config{}, errors.New("config: DATABASE_URL is required")
 	}
-	deadline, err := duration("TRANSFER_DEADLINE", "60s")
+	deadline, err := config.PositiveDuration("TRANSFER_DEADLINE", 60*time.Second)
 	if err != nil {
 		return Config{}, err
 	}
@@ -44,17 +46,32 @@ func Load() (Config, error) {
 	}
 	cfg.TransferDeadline = deadline
 
-	ttl, err := duration("IDEMPOTENCY_TTL", "24h")
+	ttl, err := config.PositiveDuration("IDEMPOTENCY_TTL", 24*time.Hour)
 	if err != nil {
 		return Config{}, err
 	}
 	cfg.IdempotencyTTL = ttl
 
-	interval, err := duration("IDEMPOTENCY_CLEANUP_INTERVAL", "10m")
+	interval, err := config.PositiveDuration("IDEMPOTENCY_CLEANUP_INTERVAL", 10*time.Minute)
 	if err != nil {
 		return Config{}, err
 	}
 	cfg.IdempotencyCleanupInterval = interval
+
+	timeoutInterval, err := config.PositiveDuration("TIMEOUT_SCAN_INTERVAL", 5*time.Second)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.TimeoutScanInterval = timeoutInterval
+
+	timeoutBatch, err := config.Int("TIMEOUT_SCAN_BATCH", 100)
+	if err != nil {
+		return Config{}, err
+	}
+	if timeoutBatch <= 0 {
+		return Config{}, errors.New("config: TIMEOUT_SCAN_BATCH must be > 0")
+	}
+	cfg.TimeoutScanBatch = timeoutBatch
 
 	ebCfg, err := eventbus.LoadConfig()
 	if err != nil {
@@ -78,15 +95,4 @@ func Load() (Config, error) {
 	}
 	cfg.RiskStubEnabled = stubEnabled
 	return cfg, nil
-}
-
-func duration(key, fallback string) (time.Duration, error) {
-	d, err := time.ParseDuration(config.String(key, fallback))
-	if err != nil {
-		return 0, fmt.Errorf("config: %s: %w", key, err)
-	}
-	if d <= 0 {
-		return 0, fmt.Errorf("config: %s must be > 0", key)
-	}
-	return d, nil
 }

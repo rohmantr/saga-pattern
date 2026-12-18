@@ -48,8 +48,8 @@ func TestTransitionTable(t *testing.T) {
 			want: domain.StatusCompleted, commands: []domain.SagaCommand{domain.CmdTransferCompleted},
 		},
 		{
-			name: "funds held capture failed", from: domain.StatusFundsHeld, event: domain.EventLedgerCaptureFailed,
-			want: domain.StatusFailed, failure: "CAPTURE_FAILED",
+			name: "funds held capture failed", from: domain.StatusFundsHeld, event: domain.EventLedgerCaptureFailed, reason: "HOLD_EXPIRED",
+			want: domain.StatusFailed, failure: "HOLD_EXPIRED",
 			commands: []domain.SagaCommand{domain.CmdReleaseRequested, domain.CmdTransferFailed},
 		},
 		{

@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/rohmantr/saga-pattern/pkg/money"
 	"github.com/rohmantr/saga-pattern/pkg/outbox"
@@ -150,6 +151,37 @@ func (t *tx) LockHold(ctx context.Context, transferID uuid.UUID) (domain.Hold, e
 
 func (t *tx) SetHoldStatus(ctx context.Context, holdID uuid.UUID, status domain.HoldStatus) error {
 	return t.q.SetHoldStatus(ctx, sqlc.SetHoldStatusParams{ID: holdID, Status: string(status)})
+}
+
+func (t *tx) LockExpiredHolds(ctx context.Context, limit int) ([]domain.Hold, error) {
+	rows, err := t.q.LockExpiredHolds(ctx, int64(limit))
+	if err != nil {
+		return nil, err
+	}
+	holds := make([]domain.Hold, 0, len(rows))
+	for _, row := range rows {
+		holds = append(holds, toHold(row))
+	}
+	return holds, nil
+}
+
+func (t *tx) LockTransfer(ctx context.Context, transferID uuid.UUID) error {
+	return t.q.AdvisoryLockTransfer(ctx, transferID.String())
+}
+
+func (t *tx) InsertTombstone(ctx context.Context, transferID uuid.UUID, reason string) error {
+	var code pgtype.Text
+	if reason != "" {
+		code = pgtype.Text{String: reason, Valid: true}
+	}
+	return t.q.InsertReleaseTombstone(ctx, sqlc.InsertReleaseTombstoneParams{
+		TransferID: transferID,
+		Reason:     code,
+	})
+}
+
+func (t *tx) TombstoneExists(ctx context.Context, transferID uuid.UUID) (bool, error) {
+	return t.q.ReleaseTombstoneExists(ctx, transferID)
 }
 
 func (t *tx) InsertOutbox(ctx context.Context, e outbox.Event) error {

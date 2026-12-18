@@ -1,6 +1,7 @@
 package domain
 
-// SagaEvent identifies an incoming saga trigger for a transfer.
+import "github.com/rohmantr/saga-pattern/pkg/reason"
+
 type SagaEvent string
 
 const (
@@ -13,7 +14,6 @@ const (
 	EventTimeout                SagaEvent = "timeout"
 )
 
-// SagaCommand identifies an outbox command emitted by a state transition.
 type SagaCommand string
 
 const (
@@ -24,7 +24,6 @@ const (
 	CmdTransferFailed    SagaCommand = "transfer.failed"
 )
 
-// TransitionResult is the pure outcome of applying a SagaEvent to a Status.
 type TransitionResult struct {
 	NextStatus    Status
 	FailureReason string
@@ -34,7 +33,7 @@ type TransitionResult struct {
 
 // Transition evaluates the transfer saga state machine (TRD v1 §11.3).
 // Events arriving in terminal or mismatched states return Stale=true.
-func Transition(current Status, ev SagaEvent, reason string) TransitionResult {
+func Transition(current Status, ev SagaEvent, code string) TransitionResult {
 	switch current {
 	case StatusPending:
 		switch ev {
@@ -46,13 +45,13 @@ func Transition(current Status, ev SagaEvent, reason string) TransitionResult {
 		case EventRiskRejected:
 			return TransitionResult{
 				NextStatus:    StatusFailed,
-				FailureReason: reasonOr(reason, "RISK_REJECTED"),
+				FailureReason: reasonOr(code, reason.RiskRejected),
 				Commands:      []SagaCommand{CmdTransferFailed},
 			}
 		case EventTimeout:
 			return TransitionResult{
 				NextStatus:    StatusFailed,
-				FailureReason: "TIMEOUT",
+				FailureReason: reason.Timeout,
 				Commands:      []SagaCommand{CmdReleaseRequested, CmdTransferFailed},
 			}
 		}
@@ -66,13 +65,13 @@ func Transition(current Status, ev SagaEvent, reason string) TransitionResult {
 		case EventLedgerHoldFailed:
 			return TransitionResult{
 				NextStatus:    StatusFailed,
-				FailureReason: reasonOr(reason, "HOLD_FAILED"),
+				FailureReason: code,
 				Commands:      []SagaCommand{CmdTransferFailed},
 			}
 		case EventTimeout:
 			return TransitionResult{
 				NextStatus:    StatusFailed,
-				FailureReason: "TIMEOUT",
+				FailureReason: reason.Timeout,
 				Commands:      []SagaCommand{CmdReleaseRequested, CmdTransferFailed},
 			}
 		}
@@ -86,13 +85,13 @@ func Transition(current Status, ev SagaEvent, reason string) TransitionResult {
 		case EventLedgerCaptureFailed:
 			return TransitionResult{
 				NextStatus:    StatusFailed,
-				FailureReason: reasonOr(reason, "CAPTURE_FAILED"),
+				FailureReason: code,
 				Commands:      []SagaCommand{CmdReleaseRequested, CmdTransferFailed},
 			}
 		case EventTimeout:
 			return TransitionResult{
 				NextStatus:    StatusFailed,
-				FailureReason: "TIMEOUT",
+				FailureReason: reason.Timeout,
 				Commands:      []SagaCommand{CmdReleaseRequested, CmdTransferFailed},
 			}
 		}
@@ -100,9 +99,9 @@ func Transition(current Status, ev SagaEvent, reason string) TransitionResult {
 	return TransitionResult{Stale: true}
 }
 
-func reasonOr(reason, fallback string) string {
-	if reason != "" {
-		return reason
+func reasonOr(code, fallback string) string {
+	if code != "" {
+		return code
 	}
 	return fallback
 }

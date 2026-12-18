@@ -67,3 +67,14 @@ func Duration(key string, fallback time.Duration) (time.Duration, error) {
 	}
 	return d, nil
 }
+
+func PositiveDuration(key string, fallback time.Duration) (time.Duration, error) {
+	d, err := Duration(key, fallback)
+	if err != nil {
+		return 0, err
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("config: %s must be > 0", key)
+	}
+	return d, nil
+}

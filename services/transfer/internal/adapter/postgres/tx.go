@@ -137,6 +137,18 @@ func (t *tx) LockTransfer(ctx context.Context, id uuid.UUID) (domain.Transfer, e
 	return toTransfer(row), nil
 }
 
+func (t *tx) LockDueTransfers(ctx context.Context, limit int) ([]domain.Transfer, error) {
+	rows, err := t.q.LockDueTransfers(ctx, int64(limit))
+	if err != nil {
+		return nil, err
+	}
+	transfers := make([]domain.Transfer, 0, len(rows))
+	for _, row := range rows {
+		transfers = append(transfers, toTransfer(row))
+	}
+	return transfers, nil
+}
+
 func (t *tx) UpdateTransferStatus(ctx context.Context, id uuid.UUID, expectedVersion int64, expectedStatus, nextStatus domain.Status, failureReason *string) (bool, error) {
 	var reason pgtype.Text
 	if failureReason != nil {

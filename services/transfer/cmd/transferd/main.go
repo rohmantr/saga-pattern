@@ -19,6 +19,7 @@ import (
 	"github.com/rohmantr/saga-pattern/pkg/httpx"
 	"github.com/rohmantr/saga-pattern/pkg/idempotency"
 	"github.com/rohmantr/saga-pattern/pkg/logger"
+	"github.com/rohmantr/saga-pattern/pkg/metrics"
 	"github.com/rohmantr/saga-pattern/pkg/outbox"
 	"github.com/rohmantr/saga-pattern/services/transfer/internal/adapter/httpapi"
 	"github.com/rohmantr/saga-pattern/services/transfer/internal/adapter/postgres"
@@ -117,9 +118,13 @@ func run() error {
 		log.Info("nats disabled; outbox relay and saga consumers inactive")
 	}
 
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", metrics.Handler())
+	mux.Handle("/", httpapi.New(svc, cfg.AppEnv, pool.Ping))
+
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           httpapi.New(svc, cfg.AppEnv, pool.Ping),
+		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -140,12 +145,18 @@ func run() error {
 			}
 		})
 	}()
+	consumerWG.Add(1)
+	go func() {
+		defer consumerWG.Done()
+		app.RunTimeout(ctx, svc, cfg.TimeoutScanInterval, cfg.TimeoutScanBatch, log)
+	}()
 	log.Info("transfer listening", "addr", cfg.HTTPAddr, "env", cfg.AppEnv,
 		"deadline", cfg.TransferDeadline.String(),
 		"idempotency_ttl", cfg.IdempotencyTTL.String(),
 		"cleanup_interval", cfg.IdempotencyCleanupInterval.String(),
 		"nats_enabled", js != nil,
-		"risk_stub", cfg.RiskStubEnabled)
+		"risk_stub", cfg.RiskStubEnabled,
+		"timeout_scan_interval", cfg.TimeoutScanInterval.String())
 
 	var serveFailure error
 	select {

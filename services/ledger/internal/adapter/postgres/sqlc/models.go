@@ -73,3 +73,9 @@ type ProcessedEvent struct {
 	EventID     uuid.UUID
 	ProcessedAt time.Time
 }
+
+type ReleaseTombstone struct {
+	TransferID uuid.UUID
+	Reason     pgtype.Text
+	CreatedAt  time.Time
+}

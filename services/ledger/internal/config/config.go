@@ -13,13 +13,15 @@ import (
 const maxHoldTTL = 10 * time.Minute
 
 type Config struct {
-	DatabaseURL string
-	HTTPAddr    string
-	AppEnv      string
-	LogLevel    string
-	HoldTTL     time.Duration
-	EventBus    eventbus.Config
-	Outbox      outbox.Config
+	DatabaseURL    string
+	HTTPAddr       string
+	AppEnv         string
+	LogLevel       string
+	HoldTTL        time.Duration
+	ExpiryInterval time.Duration
+	ExpiryBatch    int
+	EventBus       eventbus.Config
+	Outbox         outbox.Config
 }
 
 func Load() (Config, error) {
@@ -40,6 +42,21 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("config: HOLD_TTL must be within (0, %s]", maxHoldTTL)
 	}
 	cfg.HoldTTL = ttl
+
+	expiryInterval, err := config.PositiveDuration("HOLD_EXPIRY_SCAN_INTERVAL", 5*time.Second)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.ExpiryInterval = expiryInterval
+
+	expiryBatch, err := config.Int("HOLD_EXPIRY_SCAN_BATCH", 100)
+	if err != nil {
+		return Config{}, err
+	}
+	if expiryBatch <= 0 {
+		return Config{}, errors.New("config: HOLD_EXPIRY_SCAN_BATCH must be > 0")
+	}
+	cfg.ExpiryBatch = expiryBatch
 
 	ebCfg, err := eventbus.LoadConfig()
 	if err != nil {

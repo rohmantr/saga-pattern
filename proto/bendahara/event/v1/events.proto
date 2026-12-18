@@ -68,6 +68,18 @@ message LedgerCaptureFailed {
   string reason = 2;
 }
 
+// Payload permintaan release dari orchestrator ke ledger.
+message LedgerReleaseRequested {
+  string transfer_id = 1;
+  string reason = 2;
+}
+
+// Payload konfirmasi dana hold dilepas oleh ledger.
+message LedgerFundsReleased {
+  string transfer_id = 1;
+  string hold_id = 2;
+}
+
 // Payload transfer selesai.
 message TransferCompleted {
   string transfer_id = 1;

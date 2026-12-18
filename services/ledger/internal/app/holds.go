@@ -9,11 +9,11 @@ import (
 
 	"github.com/rohmantr/saga-pattern/pkg/audit"
 	"github.com/rohmantr/saga-pattern/pkg/money"
+	"github.com/rohmantr/saga-pattern/pkg/reason"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/domain"
 )
 
-// Hold withholds sender funds; idempotent per transfer id and safe under
-// concurrent retries (unique holds.transfer_id).
+// Hold withholds sender funds; idempotent per transfer id (unique holds.transfer_id).
 func (s *Service) Hold(ctx context.Context, in HoldInput) (domain.Hold, error) {
 	var out domain.Hold
 	for attempt := 1; attempt <= 2; attempt++ {
@@ -35,7 +35,6 @@ func (s *Service) Hold(ctx context.Context, in HoldInput) (domain.Hold, error) {
 	return domain.Hold{}, domain.ErrConflict
 }
 
-// HoldTx executes Hold inside the caller's transaction.
 func (s *Service) HoldTx(ctx context.Context, tx Tx, in HoldInput) (domain.Hold, error) {
 	if in.TransferID == uuid.Nil {
 		return domain.Hold{}, domain.ErrInvalidOperation
@@ -57,8 +56,22 @@ func (s *Service) HoldTx(ctx context.Context, tx Tx, in HoldInput) (domain.Hold,
 		return domain.Hold{}, domain.ErrInvalidAmount
 	}
 
+	if err := tx.LockTransfer(ctx, in.TransferID); err != nil {
+		return domain.Hold{}, err
+	}
+	tombstoned, err := tx.TombstoneExists(ctx, in.TransferID)
+	if err != nil {
+		return domain.Hold{}, err
+	}
+	if tombstoned {
+		return domain.Hold{}, domain.ErrHoldReleased
+	}
+
 	existing, err := tx.LockHold(ctx, in.TransferID)
 	if err == nil {
+		if existing.Status != domain.HoldStatusHeld {
+			return domain.Hold{}, domain.ErrHoldReleased
+		}
 		return existing, nil
 	}
 	if !errors.Is(err, domain.ErrNotFound) {
@@ -90,6 +103,10 @@ func (s *Service) HoldTx(ctx context.Context, tx Tx, in HoldInput) (domain.Hold,
 	if err != nil {
 		return domain.Hold{}, err
 	}
+	expiresAt := in.ExpiresAt
+	if expiresAt.IsZero() {
+		expiresAt = time.Now().UTC().Add(s.holdTTL)
+	}
 	hold, err := tx.InsertHold(ctx, domain.Hold{
 		ID:         id,
 		TransferID: in.TransferID,
@@ -97,7 +114,7 @@ func (s *Service) HoldTx(ctx context.Context, tx Tx, in HoldInput) (domain.Hold,
 		Amount:     in.Amount,
 		FeeAmount:  in.Fee,
 		Status:     domain.HoldStatusHeld,
-		ExpiresAt:  time.Now().UTC().Add(s.holdTTL),
+		ExpiresAt:  expiresAt.UTC(),
 	})
 	if err != nil {
 		return domain.Hold{}, err
@@ -119,7 +136,7 @@ func (s *Service) HoldTx(ctx context.Context, tx Tx, in HoldInput) (domain.Hold,
 	return hold, nil
 }
 
-// Capture finalizes the hold: 2 entries, or 3 when the hold carries a fee (FR-LDG-06).
+// Capture finalizes the hold: 2 entries, 3 when the hold carries a fee (FR-LDG-06).
 func (s *Service) Capture(ctx context.Context, transferID, receiverID uuid.UUID) (domain.Transaction, error) {
 	var out domain.Transaction
 	err := s.store.RunTx(ctx, func(tx Tx) error {
@@ -133,7 +150,6 @@ func (s *Service) Capture(ctx context.Context, transferID, receiverID uuid.UUID)
 	return out, err
 }
 
-// CaptureTx executes Capture inside the caller's transaction.
 func (s *Service) CaptureTx(ctx context.Context, tx Tx, transferID, receiverID uuid.UUID) (domain.Transaction, error) {
 	if transferID == uuid.Nil {
 		return domain.Transaction{}, domain.ErrInvalidOperation
@@ -151,6 +167,9 @@ func (s *Service) CaptureTx(ctx context.Context, tx Tx, transferID, receiverID u
 		return tx.TransactionByTransfer(ctx, transferID, domain.KindTransfer)
 	case domain.HoldStatusReleased:
 		return domain.Transaction{}, domain.ErrHoldReleased
+	}
+	if !hold.ExpiresAt.IsZero() && !time.Now().UTC().Before(hold.ExpiresAt) {
+		return domain.Transaction{}, domain.ErrHoldExpired
 	}
 	if hold.AccountID == receiverID {
 		return domain.Transaction{}, domain.ErrSelfTransfer
@@ -207,7 +226,7 @@ func (s *Service) CaptureTx(ctx context.Context, tx Tx, transferID, receiverID u
 func (s *Service) Release(ctx context.Context, transferID uuid.UUID) (domain.Hold, error) {
 	var out domain.Hold
 	err := s.store.RunTx(ctx, func(tx Tx) error {
-		hold, err := s.ReleaseTx(ctx, tx, transferID)
+		hold, _, err := s.ReleaseTx(ctx, tx, transferID, reason.HoldReleased)
 		if err != nil {
 			return err
 		}
@@ -217,36 +236,46 @@ func (s *Service) Release(ctx context.Context, transferID uuid.UUID) (domain.Hol
 	return out, err
 }
 
-// ReleaseTx executes Release inside the caller's transaction.
-func (s *Service) ReleaseTx(ctx context.Context, tx Tx, transferID uuid.UUID) (domain.Hold, error) {
+// ReleaseTx always records a release tombstone, so a late hold is rejected. The
+// bool reports whether funds were actually released (no event otherwise).
+func (s *Service) ReleaseTx(ctx context.Context, tx Tx, transferID uuid.UUID, code string) (domain.Hold, bool, error) {
 	if transferID == uuid.Nil {
-		return domain.Hold{}, domain.ErrInvalidOperation
+		return domain.Hold{}, false, domain.ErrInvalidOperation
+	}
+	if err := tx.LockTransfer(ctx, transferID); err != nil {
+		return domain.Hold{}, false, err
+	}
+	if err := tx.InsertTombstone(ctx, transferID, code); err != nil {
+		return domain.Hold{}, false, err
 	}
 	hold, err := tx.LockHold(ctx, transferID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return domain.Hold{}, false, nil
+	}
 	if err != nil {
-		return domain.Hold{}, err
+		return domain.Hold{}, false, err
 	}
 	switch hold.Status {
 	case domain.HoldStatusReleased:
-		return hold, nil
+		return hold, false, nil
 	case domain.HoldStatusCaptured:
-		return domain.Hold{}, domain.ErrHoldCaptured
+		return hold, false, nil
 	}
 	accounts, err := tx.LockAccounts(ctx, []uuid.UUID{hold.AccountID})
 	if err != nil {
-		return domain.Hold{}, err
+		return domain.Hold{}, false, err
 	}
 	if len(accounts) != 1 {
-		return domain.Hold{}, domain.ErrNotFound
+		return domain.Hold{}, false, domain.ErrNotFound
 	}
 	if accounts[0].HeldAmount < hold.Total() {
-		return domain.Hold{}, domain.ErrInsufficientFunds
+		return domain.Hold{}, false, domain.ErrInsufficientFunds
 	}
 	if err := tx.ApplyBalance(ctx, hold.AccountID, 0, -hold.Total()); err != nil {
-		return domain.Hold{}, err
+		return domain.Hold{}, false, err
 	}
 	if err := tx.SetHoldStatus(ctx, hold.ID, domain.HoldStatusReleased); err != nil {
-		return domain.Hold{}, err
+		return domain.Hold{}, false, err
 	}
 	hold.Status = domain.HoldStatusReleased
 	if err := (audit.Emitter{Producer: ledgerProducer}).Emit(ctx, tx, audit.Record{
@@ -255,11 +284,11 @@ func (s *Service) ReleaseTx(ctx context.Context, tx Tx, transferID uuid.UUID) (d
 		ResourceType: "hold",
 		ResourceID:   hold.ID.String(),
 		Outcome:      audit.OutcomeSuccess,
-		Metadata:     map[string]string{"transfer_id": transferID.String()},
+		Metadata:     map[string]string{"transfer_id": transferID.String(), "reason": code},
 	}); err != nil {
-		return domain.Hold{}, err
+		return domain.Hold{}, false, err
 	}
-	return hold, nil
+	return hold, true, nil
 }
 
 func byID(accounts []domain.Account, senderID, receiverID uuid.UUID) (domain.Account, domain.Account) {

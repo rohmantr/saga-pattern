@@ -17,7 +17,7 @@ test/       e2e, load (k6), chaos suites
 .github/    CI, PR/issue templates, CODEOWNERS
 ```
 
-Specs and architecture decisions live in the vault, not the repo: TRD v1 (Tier 1 baseline) and v2 (Tier 2 delta) under `02-Application/Projects/saga-pattern/trd/`, ADR-000..010 under `02-Application/Projects/saga-pattern/docs/adr/`, runbooks under `.../docs/runbooks/`. Coding standards are in [CODING_STANDARDS.md](CODING_STANDARDS.md).
+Specs and architecture decisions live in the vault, not the repo: TRD v1 (Tier 1 baseline) and v2 (Tier 2 delta) under `02-Application/Projects/saga-pattern/trd/`, ADR-000..010 under `02-Application/Projects/saga-pattern/docs/adr/`. Operationally-needed runbooks are mirrored into [`docs/runbooks/`](docs/runbooks/). Coding standards are in [CODING_STANDARDS.md](CODING_STANDARDS.md).
 
 ## Commands
 
@@ -53,7 +53,9 @@ Postgres creates one database per service on first start (see [`deploy/README.md
 | `HTTP_ADDR` | `:8081` | listen address |
 | `APP_ENV` | `dev` | `dev` enables the dev identity header (M1 query API) |
 | `LOG_LEVEL` | `info` | slog level |
-| `HOLD_TTL` | `120s` | hold lifetime, must be within (0, 10m] |
+| `HOLD_TTL` | `120s` | fallback hold lifetime when the event carries no `expires_at`, must be within (0, 10m] |
+| `HOLD_EXPIRY_SCAN_INTERVAL` | `5s` | hold expiry worker sweep interval |
+| `HOLD_EXPIRY_SCAN_BATCH` | `100` | max holds released per sweep |
 
 Generated query code lives in `services/ledger/internal/adapter/postgres/sqlc`; edit SQL under
 `queries/` and run `make sqlc`. CI fails when generated code is stale.
@@ -79,3 +81,26 @@ In `APP_ENV=dev` a bundled risk-stub auto-approves `transfer.initiated`, so the 
 without risk-service. NATS is optional: leave `NATS_URL` empty and the HTTP API still works while
 the relay/consumers stay idle. See `services/transfer/README.md` for the state machine, event table,
 and configuration. `ledger.entries.posted`, outbox cleanup, and NATS ACLs are later milestones.
+
+## Failed paths (M4)
+
+Failed transfers always end in one correct conclusion: a risk rejection, hold failure, or capture
+failure produces `FAILED` with a canonical failure reason from `pkg/reason`, and any hold that was
+created is released. Ledger keeps the hold deadline carried by `ledger.hold.requested`, rejects
+capture past it, and a background worker releases expired holds; a release tombstone makes a hold
+arriving after the release impossible. Transfer's timeout worker scans non-final transfers past
+their deadline and reuses the saga transition function, so consumer and worker cannot diverge.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `TRANSFER_DEADLINE` | `60s` | transfer deadline before the timeout worker fails it |
+| `TIMEOUT_SCAN_INTERVAL` | `5s` | timeout worker sweep interval |
+| `TIMEOUT_SCAN_BATCH` | `100` | max transfers timed out per sweep |
+| `RISK_STUB_ENABLED` | `true` in `dev`/`stub` | auto-approve `transfer.initiated`; rejected in other environments |
+
+Both services serve `GET /metrics` (Prometheus text format, no auth until M8) built on
+`prometheus/client_golang` (the one new dependency, approved on the M4 grilling) with
+`payflow_timeout_total`, `payflow_hold_expired_total`, `payflow_stale_event_total`, and
+`payflow_dlq_messages_total`. Poison and over-retried messages land in `payflow.dlq.<consumer>`;
+`go run ./tools/dlqctl list|inspect|replay` handles them (replay needs `--yes`), see
+[`docs/runbooks/dlq.md`](docs/runbooks/dlq.md).
