@@ -7,9 +7,18 @@ import (
 
 	"github.com/rohmantr/saga-pattern/pkg/outbox"
 	"github.com/rohmantr/saga-pattern/services/risk/internal/adapter/postgres/sqlc"
+	"github.com/rohmantr/saga-pattern/services/risk/internal/domain"
 )
 
 func newQueries(tx pgx.Tx) *sqlc.Queries { return sqlc.New(tx) }
+
+func toRules(rows []sqlc.RiskRule) []domain.RiskRule {
+	rules := make([]domain.RiskRule, 0, len(rows))
+	for _, row := range rows {
+		rules = append(rules, domain.RiskRule{Code: row.Code, Params: row.Params, Enabled: row.Enabled})
+	}
+	return rules
+}
 
 func toOutboxEvent(row sqlc.ClaimUnpublishedOutboxRow) (outbox.Event, error) {
 	var headers map[string]string

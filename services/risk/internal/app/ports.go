@@ -13,9 +13,11 @@ import (
 type Tx interface {
 	idempotency.Tx
 	InsertDecision(ctx context.Context, d domain.RiskDecision) (bool, error)
+	ListRules(ctx context.Context) ([]domain.RiskRule, error)
 }
 
 type Store interface {
 	idempotency.Store[Tx]
 	outbox.Store
+	ListRules(ctx context.Context) ([]domain.RiskRule, error)
 }

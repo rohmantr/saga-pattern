@@ -13,6 +13,7 @@ import (
 	"github.com/rohmantr/saga-pattern/pkg/eventbus"
 	"github.com/rohmantr/saga-pattern/pkg/eventbus/pb"
 	"github.com/rohmantr/saga-pattern/pkg/idempotency"
+	"github.com/rohmantr/saga-pattern/pkg/reason"
 	"github.com/rohmantr/saga-pattern/pkg/testdb"
 	"github.com/rohmantr/saga-pattern/services/risk/internal/adapter/postgres"
 	"github.com/rohmantr/saga-pattern/services/risk/internal/app"
@@ -30,6 +31,11 @@ type fixture struct {
 
 func newFixture(t *testing.T) fixture {
 	t.Helper()
+	return newFixtureAmount(t, 150_000)
+}
+
+func newFixtureAmount(t *testing.T, amount int64) fixture {
+	t.Helper()
 	pool := testdb.Pool(t, migrations.Up)
 	store := postgres.New(pool)
 	transferID := uuid.Must(uuid.NewV7())
@@ -37,7 +43,7 @@ func newFixture(t *testing.T) fixture {
 	payload, err := proto.Marshal(&pb.TransferInitiated{
 		TransferId:      transferID.String(),
 		SenderAccountId: senderID.String(),
-		AmountMinor:     150_000,
+		AmountMinor:     amount,
 		Currency:        "IDR",
 	})
 	if err != nil {
@@ -167,6 +173,193 @@ func TestRiskHandlerApproval(t *testing.T) {
 
 	if got := riskDecisionCount(t, "APPROVED"); got < 1 {
 		t.Errorf("payflow_risk_decisions_total{decision=APPROVED} = %v, want >= 1", got)
+	}
+}
+
+// BND-022: MAX_PER_TX reads its limit from risk_rules; amounts strictly above
+// the seeded 10.000.000 are REJECTED with MAX_PER_TX_EXCEEDED, at or below are
+// APPROVED.
+func TestRiskHandlerMaxPerTxBoundary(t *testing.T) {
+	const limit = int64(10_000_000)
+	for _, tc := range []struct {
+		name   string
+		amount int64
+		want   string
+	}{
+		{"below", limit - 1, "APPROVED"},
+		{"at", limit, "APPROVED"},
+		{"above", limit + 1, "REJECTED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newFixtureAmount(t, tc.amount)
+			ev := f.event(uuid.Must(uuid.NewV7()))
+			res := idempotency.Run(ctx, f.store, "risk-transfer-initiated", ev, f.svc.HandleTransferInitiated())
+			if res.Err != nil || res.Poison {
+				t.Fatalf("run: %+v", res)
+			}
+
+			var decision, reasonCode string
+			var rulesHit []string
+			if err := f.pool.QueryRow(ctx, `
+				SELECT decision, reason_code, rules_hit
+				FROM risk_decisions WHERE transfer_id = $1`, f.transfer).
+				Scan(&decision, &reasonCode, &rulesHit); err != nil {
+				t.Fatalf("decision row: %v", err)
+			}
+			if decision != tc.want {
+				t.Errorf("decision = %q, want %q", decision, tc.want)
+			}
+
+			if tc.want == "APPROVED" {
+				assertOutboxCount(t, ctx, f.pool, eventbus.SubjectRiskApproved, f.transfer, 1)
+				return
+			}
+			if reasonCode != reason.MaxPerTxExceeded {
+				t.Errorf("reason_code = %q, want %q", reasonCode, reason.MaxPerTxExceeded)
+			}
+			if len(rulesHit) != 1 || rulesHit[0] != "MAX_PER_TX" {
+				t.Errorf("rules_hit = %v, want [MAX_PER_TX]", rulesHit)
+			}
+			assertOutboxCount(t, ctx, f.pool, eventbus.SubjectRiskRejected, f.transfer, 1)
+			assertOutboxSubjectCount(t, ctx, f.pool, eventbus.SubjectAuditRecord, 1)
+
+			var env []byte
+			if err := f.pool.QueryRow(ctx, `
+				SELECT payload FROM outbox WHERE subject = $1 AND aggregate_id = $2`,
+				eventbus.SubjectRiskRejected, f.transfer).Scan(&env); err != nil {
+				t.Fatalf("risk.rejected row: %v", err)
+			}
+			decoded, err := eventbus.UnmarshalEnvelope(env)
+			if err != nil {
+				t.Fatalf("envelope: %v", err)
+			}
+			var rejected pb.RiskRejected
+			if err := proto.Unmarshal(decoded.GetPayload(), &rejected); err != nil {
+				t.Fatalf("payload: %v", err)
+			}
+			if rejected.GetReasonCode() != reason.MaxPerTxExceeded {
+				t.Errorf("risk.rejected reason_code = %q, want %q", rejected.GetReasonCode(), reason.MaxPerTxExceeded)
+			}
+			if rejected.GetTransferId() != f.transfer.String() {
+				t.Errorf("risk.rejected transfer_id = %q, want %s", rejected.GetTransferId(), f.transfer)
+			}
+			if got := riskDecisionCount(t, "REJECTED"); got < 1 {
+				t.Errorf("payflow_risk_decisions_total{decision=REJECTED} = %v, want >= 1", got)
+			}
+		})
+	}
+}
+
+// BND-022: a disabled MAX_PER_TX row is skipped, so an over-limit amount is
+// still approved while the row stays in the table.
+func TestRiskHandlerDisabledRuleSkipped(t *testing.T) {
+	ctx := context.Background()
+	f := newFixtureAmount(t, 10_000_001)
+	if _, err := f.pool.Exec(ctx, "UPDATE risk_rules SET enabled = false WHERE code = 'MAX_PER_TX'"); err != nil {
+		t.Fatalf("disable rule: %v", err)
+	}
+
+	res := idempotency.Run(ctx, f.store, "risk-transfer-initiated", f.event(uuid.Must(uuid.NewV7())), f.svc.HandleTransferInitiated())
+	if res.Err != nil || res.Poison {
+		t.Fatalf("run: %+v", res)
+	}
+
+	var decision, reasonCode string
+	if err := f.pool.QueryRow(ctx, `
+		SELECT decision, reason_code FROM risk_decisions WHERE transfer_id = $1`, f.transfer).
+		Scan(&decision, &reasonCode); err != nil {
+		t.Fatalf("decision row: %v", err)
+	}
+	if decision != "APPROVED" || reasonCode != "" {
+		t.Errorf("decision/reason = %q/%q, want APPROVED/\"\"", decision, reasonCode)
+	}
+}
+
+// BND-022: invalid params make the rule unreadable; the row is skipped instead
+// of failing the decision. riskd startup catches invalid params separately.
+func TestRiskHandlerInvalidParamsSkipped(t *testing.T) {
+	ctx := context.Background()
+	f := newFixtureAmount(t, 10_000_001)
+	if _, err := f.pool.Exec(ctx, `UPDATE risk_rules SET params = '"boom"' WHERE code = 'MAX_PER_TX'`); err != nil {
+		t.Fatalf("break params: %v", err)
+	}
+
+	res := idempotency.Run(ctx, f.store, "risk-transfer-initiated", f.event(uuid.Must(uuid.NewV7())), f.svc.HandleTransferInitiated())
+	if res.Err != nil || res.Poison {
+		t.Fatalf("run: %+v", res)
+	}
+
+	var decision string
+	if err := f.pool.QueryRow(ctx, `
+		SELECT decision FROM risk_decisions WHERE transfer_id = $1`, f.transfer).Scan(&decision); err != nil {
+		t.Fatalf("decision row: %v", err)
+	}
+	if decision != "APPROVED" {
+		t.Errorf("decision = %q, want APPROVED", decision)
+	}
+}
+
+// BND-022: startup validation rejects an incomplete seed, invalid params, and
+// passes on the migrated seed including disabled rows.
+func TestValidateSeed(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name    string
+		mutate  func(t *testing.T, pool *pgxpool.Pool)
+		wantErr bool
+	}{
+		{name: "seed as migrated", wantErr: false},
+		{
+			name: "missing rule",
+			mutate: func(t *testing.T, pool *pgxpool.Pool) {
+				if _, err := pool.Exec(ctx, "DELETE FROM risk_rules WHERE code = 'VELOCITY'"); err != nil {
+					t.Fatalf("delete rule: %v", err)
+				}
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid params",
+			mutate: func(t *testing.T, pool *pgxpool.Pool) {
+				if _, err := pool.Exec(ctx, "UPDATE risk_rules SET params = '{\"amount_minor\": 0}' WHERE code = 'MAX_PER_TX'"); err != nil {
+					t.Fatalf("update params: %v", err)
+				}
+			},
+			wantErr: true,
+		},
+		{
+			name: "malformed params json",
+			mutate: func(t *testing.T, pool *pgxpool.Pool) {
+				if _, err := pool.Exec(ctx, `UPDATE risk_rules SET params = '"boom"' WHERE code = 'VELOCITY'`); err != nil {
+					t.Fatalf("update params: %v", err)
+				}
+			},
+			wantErr: true,
+		},
+		{
+			name: "disabled row still counts as seeded",
+			mutate: func(t *testing.T, pool *pgxpool.Pool) {
+				if _, err := pool.Exec(ctx, "UPDATE risk_rules SET enabled = false WHERE code = 'DAILY_LIMIT'"); err != nil {
+					t.Fatalf("disable rule: %v", err)
+				}
+			},
+			wantErr: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := testdb.Pool(t, migrations.Up)
+			if tc.mutate != nil {
+				tc.mutate(t, pool)
+			}
+			err := app.ValidateSeed(ctx, postgres.New(pool))
+			if tc.wantErr && err == nil {
+				t.Error("ValidateSeed = nil, want error")
+			}
+			if !tc.wantErr && err != nil {
+				t.Errorf("ValidateSeed = %v, want nil", err)
+			}
+		})
 	}
 }
 
