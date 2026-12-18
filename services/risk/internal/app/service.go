@@ -1,0 +1,130 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/rohmantr/saga-pattern/pkg/audit"
+	"github.com/rohmantr/saga-pattern/pkg/eventbus"
+	"github.com/rohmantr/saga-pattern/pkg/eventbus/pb"
+	"github.com/rohmantr/saga-pattern/pkg/idempotency"
+	"github.com/rohmantr/saga-pattern/pkg/metrics"
+	"github.com/rohmantr/saga-pattern/pkg/money"
+	"github.com/rohmantr/saga-pattern/pkg/outbox"
+	"github.com/rohmantr/saga-pattern/services/risk/internal/domain"
+)
+
+const riskProducer = "risk-service"
+
+type Service struct {
+	store Store
+}
+
+func New(store Store) *Service { return &Service{store: store} }
+
+// HandleTransferInitiated records one APPROVED decision per transfer. Rule
+// evaluation lands in BND-022 tickets 02-04; here the decision is always
+// approved with empty reason and rules_hit.
+func (s *Service) HandleTransferInitiated() idempotency.Handler[Tx] {
+	return func(ctx context.Context, tx Tx, ev idempotency.Event) ([]outbox.Event, idempotency.Outcome, error) {
+		var in pb.TransferInitiated
+		if err := proto.Unmarshal(ev.Payload, &in); err != nil {
+			return nil, idempotency.OutcomePoison, fmt.Errorf("risk: decode transfer.initiated: %w", err)
+		}
+		transferID, err := uuid.Parse(in.GetTransferId())
+		if err != nil {
+			return nil, idempotency.OutcomePoison, fmt.Errorf("risk: invalid transfer_id: %w", err)
+		}
+		senderID, err := uuid.Parse(in.GetSenderAccountId())
+		if err != nil || senderID == uuid.Nil {
+			return nil, idempotency.OutcomePoison, fmt.Errorf("risk: invalid sender_account_id: %w", err)
+		}
+		amount := in.GetAmountMinor()
+		if amount <= 0 {
+			return nil, idempotency.OutcomePoison, errors.New("risk: amount_minor must be > 0")
+		}
+		currency := domain.Currency(in.GetCurrency())
+		if currency == "" {
+			currency = domain.CurrencyIDR
+		}
+		decisionID, err := domain.NewID()
+		if err != nil {
+			return nil, idempotency.OutcomeRetryable, err
+		}
+		decision := domain.RiskDecision{
+			ID:              decisionID,
+			TransferID:      transferID,
+			SenderAccountID: senderID,
+			Amount:          money.Amount(amount),
+			Currency:        currency,
+			Decision:        domain.DecisionApproved,
+			CreatedAt:       time.Now().UTC(),
+		}
+		inserted, err := tx.InsertDecision(ctx, decision)
+		if err != nil {
+			return nil, idempotency.OutcomeRetryable, fmt.Errorf("risk: insert decision: %w", err)
+		}
+		if !inserted {
+			return nil, idempotency.OutcomeOK, nil
+		}
+
+		outEv, err := buildApproved(decision, ev)
+		if err != nil {
+			return nil, idempotency.OutcomeRetryable, err
+		}
+		if err := (audit.Emitter{Producer: riskProducer}).Emit(ctx, tx, audit.Record{
+			ActorType:    audit.ActorService,
+			Action:       "risk.decision.recorded",
+			ResourceType: "risk_decision",
+			ResourceID:   decisionID.String(),
+			Outcome:      audit.OutcomeSuccess,
+			TraceID:      ev.TraceID,
+			Metadata: map[string]string{
+				"decision":    string(decision.Decision),
+				"transfer_id": transferID.String(),
+			},
+		}); err != nil {
+			return nil, idempotency.OutcomeRetryable, fmt.Errorf("risk: audit: %w", err)
+		}
+		metrics.IncRiskDecision(string(decision.Decision), decision.ReasonCode)
+		return []outbox.Event{outEv}, idempotency.OutcomeOK, nil
+	}
+}
+
+func buildApproved(decision domain.RiskDecision, ev idempotency.Event) (outbox.Event, error) {
+	evID, err := domain.NewID()
+	if err != nil {
+		return outbox.Event{}, err
+	}
+	_, raw, err := eventbus.NewEnvelope(
+		evID,
+		"risk.approved",
+		1,
+		riskProducer,
+		decision.TransferID,
+		decision.TransferID,
+		ev.ID.String(),
+		ev.TraceID,
+		&pb.RiskApproved{
+			TransferId: decision.TransferID.String(),
+			DecisionId: decision.ID.String(),
+		},
+	)
+	if err != nil {
+		return outbox.Event{}, err
+	}
+	out, err := outbox.NewEvent("risk", decision.TransferID, eventbus.SubjectRiskApproved, raw, map[string]string{
+		eventbus.HeaderTraceparent:   ev.TraceID,
+		eventbus.HeaderCorrelationID: decision.TransferID.String(),
+	})
+	if err != nil {
+		return outbox.Event{}, err
+	}
+	out.ID = evID
+	return out, nil
+}

@@ -9,12 +9,14 @@ import (
 
 	"github.com/rohmantr/saga-pattern/pkg/testdb"
 	ledgermigrations "github.com/rohmantr/saga-pattern/services/ledger/migrations"
+	riskmigrations "github.com/rohmantr/saga-pattern/services/risk/migrations"
 	transfermigrations "github.com/rohmantr/saga-pattern/services/transfer/migrations"
 )
 
 const (
 	ledgerPkg   = "./services/ledger/cmd/ledgerd"
 	transferPkg = "./services/transfer/cmd/transferd"
+	riskPkg     = "./services/risk/cmd/riskd"
 )
 
 func ledgerDB(t *testing.T) (*pgxpool.Pool, string) {
@@ -31,6 +33,15 @@ func transferDB(t *testing.T) (*pgxpool.Pool, string) {
 	pool, dsn := testdb.Schema(t)
 	if err := transfermigrations.Up(dsn); err != nil {
 		t.Fatalf("transfer migrate: %v", err)
+	}
+	return pool, dsn
+}
+
+func riskDB(t *testing.T) (*pgxpool.Pool, string) {
+	t.Helper()
+	pool, dsn := testdb.Schema(t)
+	if err := riskmigrations.Up(dsn); err != nil {
+		t.Fatalf("risk migrate: %v", err)
 	}
 	return pool, dsn
 }
@@ -55,8 +66,16 @@ func startTransfer(t *testing.T, ctx context.Context, dsn, natsURL string, extra
 	t.Helper()
 	return startProcess(t, ctx, transferPkg, withDefaults(map[string]string{
 		"DATABASE_URL": dsn, "APP_ENV": "dev", "NATS_URL": natsURL,
-		"OUTBOX_POLL_INTERVAL": "50ms", "RISK_STUB_ENABLED": "true",
-		"TRANSFER_DEADLINE": "30s", "TIMEOUT_SCAN_INTERVAL": "1s",
+		"OUTBOX_POLL_INTERVAL": "50ms",
+		"TRANSFER_DEADLINE":    "30s", "TIMEOUT_SCAN_INTERVAL": "1s",
+	}, extra))
+}
+
+func startRisk(t *testing.T, ctx context.Context, dsn, natsURL string, extra map[string]string) *proc {
+	t.Helper()
+	return startProcess(t, ctx, riskPkg, withDefaults(map[string]string{
+		"DATABASE_URL": dsn, "APP_ENV": "dev", "NATS_URL": natsURL,
+		"OUTBOX_POLL_INTERVAL": "50ms",
 	}, extra))
 }
 

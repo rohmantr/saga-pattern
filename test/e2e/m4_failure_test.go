@@ -34,10 +34,12 @@ func TestFailureT02InsufficientFunds(t *testing.T) {
 
 	ledgerPool, ledgerDSN := ledgerDB(t)
 	_, transferDSN := transferDB(t)
+	_, riskDSN := riskDB(t)
 	natsURL := testdb.NATS(t)
 	senderID, receiverID, owner := seedLedger(t, ctx, ledgerPool, 1_000)
 
 	startLedger(t, ctx, ledgerDSN, natsURL, nil)
+	startRisk(t, ctx, riskDSN, natsURL, nil)
 	transferAddr := startTransfer(t, ctx, transferDSN, natsURL, nil).addr
 
 	transferID := createTransfer(t, ctx, transferAddr, owner, senderID, receiverID, "5000")
@@ -76,7 +78,7 @@ func TestFailureT09TimeoutWithoutRisk(t *testing.T) {
 	senderID, receiverID, owner := seedLedger(t, ctx, ledgerPool, 10_000)
 
 	transferAddr := startTransfer(t, ctx, transferDSN, natsURL, map[string]string{
-		"RISK_STUB_ENABLED": "false", "TRANSFER_DEADLINE": "2s", "TIMEOUT_SCAN_INTERVAL": "200ms",
+		"TRANSFER_DEADLINE": "2s", "TIMEOUT_SCAN_INTERVAL": "200ms",
 	}).addr
 
 	transferID := createTransfer(t, ctx, transferAddr, owner, senderID, receiverID, "5000")
@@ -117,11 +119,15 @@ func TestFailureT08RestartResumesSaga(t *testing.T) {
 
 	ledgerPool, ledgerDSN := ledgerDB(t)
 	transferPool, transferDSN := transferDB(t)
+	_, riskDSN := riskDB(t)
 	natsURL := testdb.NATS(t)
 	senderID, receiverID, owner := seedLedger(t, ctx, ledgerPool, 100_000)
 
 	tp := startTransfer(t, ctx, transferDSN, natsURL, nil)
 	transferAddr := tp.addr
+
+	riskProc := startRisk(t, ctx, riskDSN, natsURL, nil)
+	_ = riskProc
 
 	transferID := createTransfer(t, ctx, transferAddr, owner, senderID, receiverID, "10000")
 	waitTransferStatusDB(t, ctx, transferPool, transferID, "RISK_APPROVED")
@@ -158,10 +164,12 @@ func TestFailureT12StaleEventIgnored(t *testing.T) {
 
 	ledgerPool, ledgerDSN := ledgerDB(t)
 	transferPool, transferDSN := transferDB(t)
+	_, riskDSN := riskDB(t)
 	natsURL := testdb.NATS(t)
 	senderID, receiverID, owner := seedLedger(t, ctx, ledgerPool, 1_000)
 
 	startLedger(t, ctx, ledgerDSN, natsURL, nil)
+	startRisk(t, ctx, riskDSN, natsURL, nil)
 	transferAddr := startTransfer(t, ctx, transferDSN, natsURL, nil).addr
 
 	transferID := createTransfer(t, ctx, transferAddr, owner, senderID, receiverID, "5000")
@@ -407,10 +415,12 @@ func TestFailureT10CaptureFailsOnFrozenReceiver(t *testing.T) {
 
 	ledgerPool, ledgerDSN := ledgerDB(t)
 	_, transferDSN := transferDB(t)
+	_, riskDSN := riskDB(t)
 	natsURL := testdb.NATS(t)
 	senderID, receiverID, owner := seedLedger(t, ctx, ledgerPool, 10_000)
 
 	lp := startLedger(t, ctx, ledgerDSN, natsURL, map[string]string{"HOLD_EXPIRY_SCAN_INTERVAL": "200ms"})
+	startRisk(t, ctx, riskDSN, natsURL, nil)
 	transferAddr := startTransfer(t, ctx, transferDSN, natsURL, map[string]string{
 		"TRANSFER_DEADLINE": "60s", "TIMEOUT_SCAN_INTERVAL": "5s",
 	}).addr

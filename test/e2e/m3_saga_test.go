@@ -20,6 +20,7 @@ import (
 
 	"github.com/rohmantr/saga-pattern/pkg/testdb"
 	ledgermigrations "github.com/rohmantr/saga-pattern/services/ledger/migrations"
+	riskmigrations "github.com/rohmantr/saga-pattern/services/risk/migrations"
 	transfermigrations "github.com/rohmantr/saga-pattern/services/transfer/migrations"
 )
 
@@ -41,12 +42,17 @@ func TestHappyPathT01(t *testing.T) {
 	if err := transfermigrations.Up(transferDSN); err != nil {
 		t.Fatalf("transfer migrate: %v", err)
 	}
+	riskPool, riskDSN := testdb.Schema(t)
+	if err := riskmigrations.Up(riskDSN); err != nil {
+		t.Fatalf("risk migrate: %v", err)
+	}
 	natsURL := testdb.NATS(t)
 
 	senderID, receiverID, senderOwner := seedLedger(t, ctx, ledgerPool, 100_000)
 
 	ledgerAddr := freeAddr(t)
 	transferAddr := freeAddr(t)
+	riskAddr := freeAddr(t)
 	root := repoRoot(t)
 
 	ledgerProc := startService(t, ctx, root, "./services/ledger/cmd/ledgerd", map[string]string{
@@ -60,7 +66,6 @@ func TestHappyPathT01(t *testing.T) {
 		"HTTP_ADDR":            transferAddr,
 		"APP_ENV":              "dev",
 		"NATS_URL":             natsURL,
-		"RISK_STUB_ENABLED":    "true",
 		"TRANSFER_DEADLINE":    "30s",
 		"OUTBOX_POLL_INTERVAL": "50ms",
 		"OUTBOX_BATCH_SIZE":    "50",
@@ -68,8 +73,19 @@ func TestHappyPathT01(t *testing.T) {
 	_ = ledgerProc
 	_ = transferProc
 
+	riskProc := startService(t, ctx, root, "./services/risk/cmd/riskd", map[string]string{
+		"DATABASE_URL":         riskDSN,
+		"HTTP_ADDR":            riskAddr,
+		"APP_ENV":              "dev",
+		"NATS_URL":             natsURL,
+		"OUTBOX_POLL_INTERVAL": "50ms",
+		"OUTBOX_BATCH_SIZE":    "50",
+	})
+	_ = riskProc
+
 	waitHealthy(t, ctx, "http://"+ledgerAddr+"/healthz")
 	waitHealthy(t, ctx, "http://"+transferAddr+"/healthz")
+	waitHealthy(t, ctx, "http://"+riskAddr+"/healthz")
 
 	body := fmt.Sprintf(`{"sender_account_id":%q,"receiver_account_id":%q,"amount":"10000","currency":"IDR"}`,
 		senderID.String(), receiverID.String())
@@ -120,6 +136,17 @@ func TestHappyPathT01(t *testing.T) {
 	}
 	if statusRows != 4 {
 		t.Errorf("status history rows = %d, want 4 (null->PENDING->RISK_APPROVED->FUNDS_HELD->COMPLETED)", statusRows)
+	}
+
+	var riskDecisions int
+	if err := riskPool.QueryRow(ctx, `SELECT count(*) FROM risk_decisions WHERE transfer_id = $1 AND decision = 'APPROVED'`, transferID).Scan(&riskDecisions); err != nil {
+		t.Fatalf("count risk decisions: %v", err)
+	}
+	if riskDecisions != 1 {
+		t.Errorf("risk decisions = %d, want 1", riskDecisions)
+	}
+	if n := scrapeMetric(t, ctx, riskAddr, "payflow_risk_decisions_total"); n < 1 {
+		t.Errorf("payflow_risk_decisions_total = %v, want >= 1", n)
 	}
 }
 
