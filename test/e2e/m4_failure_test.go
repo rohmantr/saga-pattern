@@ -440,29 +440,47 @@ func TestFailureT10CaptureFailsOnFrozenReceiver(t *testing.T) {
 	}
 	wantBalance(t, ctx, ledgerPool, senderID, 10_000)
 	wantBalance(t, ctx, ledgerPool, receiverID, 0)
-	var held int64
-	if err := ledgerPool.QueryRow(ctx, "SELECT held_amount FROM accounts WHERE id = $1", senderID).Scan(&held); err != nil {
-		t.Fatalf("held: %v", err)
-	}
-	if held != 0 {
-		t.Errorf("held_amount = %d, want 0 after release", held)
-	}
-	var status string
-	if err := ledgerPool.QueryRow(ctx, "SELECT status FROM holds WHERE transfer_id = $1", transferID).Scan(&status); err != nil {
-		t.Fatalf("hold status: %v", err)
-	}
-	if status != "RELEASED" {
-		t.Errorf("hold status = %s, want RELEASED", status)
-	}
-	for _, subject := range []string{eventbus.SubjectLedgerCaptureFailed, eventbus.SubjectLedgerFundsReleased} {
-		var n int
-		if err := ledgerPool.QueryRow(ctx,
-			"SELECT count(*) FROM outbox WHERE subject = $1 AND aggregate_id = $2", subject, transferID).Scan(&n); err != nil {
-			t.Fatalf("count %s: %v", subject, err)
+	waitForRelease(t, ctx, ledgerPool, senderID, transferID)
+}
+
+// waitForRelease waits until the ledger has applied release for transferID: funds
+// available again, hold RELEASED, and both ledger events recorded.
+func waitForRelease(t *testing.T, ctx context.Context, pool *pgxpool.Pool, senderID, transferID uuid.UUID) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	var last string
+	for {
+		var held int64
+		if err := pool.QueryRow(ctx, "SELECT held_amount FROM accounts WHERE id = $1", senderID).Scan(&held); err != nil {
+			t.Fatalf("held: %v", err)
 		}
-		if n != 1 {
-			t.Errorf("%s rows = %d, want 1", subject, n)
+		var status string
+		if err := pool.QueryRow(ctx, "SELECT status FROM holds WHERE transfer_id = $1", transferID).Scan(&status); err != nil {
+			t.Fatalf("hold status: %v", err)
 		}
+		last = ""
+		if held != 0 {
+			last = fmt.Sprintf("held_amount = %d, want 0 after release", held)
+		} else if status != "RELEASED" {
+			last = fmt.Sprintf("hold status = %s, want RELEASED", status)
+		}
+		for _, subject := range []string{eventbus.SubjectLedgerCaptureFailed, eventbus.SubjectLedgerFundsReleased} {
+			var n int
+			if err := pool.QueryRow(ctx,
+				"SELECT count(*) FROM outbox WHERE subject = $1 AND aggregate_id = $2", subject, transferID).Scan(&n); err != nil {
+				t.Fatalf("count %s: %v", subject, err)
+			}
+			if n != 1 && last == "" {
+				last = fmt.Sprintf("%s rows = %d, want 1", subject, n)
+			}
+		}
+		if last == "" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("release not applied: %s", last)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
