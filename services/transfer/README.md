@@ -50,14 +50,13 @@ event_id`, so a crash between commit and publish retries the publish.
 
 | Event | Consumer | Effect |
 |---|---|---|
-| `transfer.initiated.v1` | risk-stub (dev/stub) | auto-approves with `risk.approved.v1` |
+| `transfer.initiated.v1` | risk-service | records a decision, emits `risk.approved.v1` |
 | `risk.approved.v1` | transfer saga | `RISK_APPROVED`, emits `ledger.hold.requested.v1` |
 | `ledger.funds.held.v1` | transfer saga | `FUNDS_HELD`, emits `ledger.capture.requested.v1` |
 | `ledger.transfer.captured.v1` | transfer saga | `COMPLETED`, emits `transfer.completed.v1` |
 
-`RISK_STUB_ENABLED` defaults to true only when `APP_ENV` is `dev` or `stub`;
-enabling it in any other environment fails startup. It is a stub, not a risk
-engine — `TODO(BND-022)` removes it in M5.
+M5 replaces the stub with `services/risk`: it consumes `transfer.initiated` and
+records exactly one decision per transfer.
 
 Consumers are idempotent: `(consumer, event_id)` is checked and recorded in
 the same transaction as the business effect, so duplicate deliveries (T-06)
@@ -86,7 +85,6 @@ accumulate in the `AUDIT` stream until audit-service exists.
 | `JETSTREAM_ACK_WAIT` | `30s` | consumer ack wait |
 | `JETSTREAM_MAX_ACK_PENDING` | `100` | per-consumer in-flight cap |
 | `JETSTREAM_DEDUP_WINDOW` | `5m` | JetStream duplicate window |
-| `RISK_STUB_ENABLED` | `true` in dev/stub | auto-approve risk; rejected elsewhere |
 
 `ledger.entries.posted` is deferred to M11. Outbox and `processed_events`
 cleanup is deferred to M4/M6. NATS ACLs are deferred to M7/M8.

@@ -1,6 +1,6 @@
 # Runbook: Pesan di DLQ
 
-Berlaku untuk semua consumer durable (`transfer-saga-risk`, `transfer-saga-ledger`, `ledger-saga`, `risk-stub`). Pesan masuk `payflow.dlq.<consumer>` setelah `MaxDeliver` terlampaui atau saat payload poison. Setiap pesan membawa header `X-DLQ-Consumer`, `X-DLQ-Original-Subject`, `X-DLQ-Reason`.
+Berlaku untuk semua consumer durable (`transfer-saga-risk`, `transfer-saga-ledger`, `ledger-saga`, `risk-transfer-initiated`). Pesan masuk `payflow.dlq.<consumer>` setelah `MaxDeliver` terlampaui atau saat payload poison. Setiap pesan membawa header `X-DLQ-Consumer`, `X-DLQ-Original-Subject`, `X-DLQ-Reason`.
 
 ## 1. Lihat pesan
 

@@ -31,10 +31,12 @@ fmt:
 tidy:
 	go mod tidy
 
-sqlc: ## Regenerate ledger and transfer sqlc code (pinned version)
+sqlc: ## Regenerate ledger, transfer, risk and notification sqlc code (pinned version)
 	@go install github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VERSION)
 	@cd services/ledger && $$(go env GOPATH)/bin/sqlc generate
 	@cd services/transfer && $$(go env GOPATH)/bin/sqlc generate
+	@cd services/risk && $$(go env GOPATH)/bin/sqlc generate
+	@cd services/notification && $$(go env GOPATH)/bin/sqlc generate
 
 proto: ## Regenerate protobuf Go code with buf
 	PATH="$$(go env GOPATH)/bin:$$PATH" buf generate
