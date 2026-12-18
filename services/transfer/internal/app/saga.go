@@ -245,14 +245,19 @@ func buildSagaCommands(tr domain.Transfer, causationID string, res domain.Transi
 				SenderAccountId:   tr.SenderAccountID.String(),
 				ReceiverAccountId: tr.ReceiverAccountID.String(),
 				AmountMinor:       int64(tr.Amount),
+				Currency:          string(tr.Currency),
 			}
 		case domain.CmdTransferFailed:
 			subject = eventbus.SubjectTransferFailed
 			eventType = "transfer.failed"
 			msg = &pb.TransferFailed{
-				TransferId:    tr.ID.String(),
-				Reason:        res.FailureReason,
-				FailureReason: res.FailureReason,
+				TransferId:        tr.ID.String(),
+				Reason:            res.FailureReason,
+				FailureReason:     res.FailureReason,
+				SenderAccountId:   tr.SenderAccountID.String(),
+				ReceiverAccountId: tr.ReceiverAccountID.String(),
+				AmountMinor:       int64(tr.Amount),
+				Currency:          string(tr.Currency),
 			}
 		default:
 			continue
