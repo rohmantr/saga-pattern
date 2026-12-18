@@ -47,3 +47,28 @@ func (q *Queries) InsertDecision(ctx context.Context, arg InsertDecisionParams) 
 	}
 	return result.RowsAffected(), nil
 }
+
+const lockRiskAccount = `-- name: LockRiskAccount :exec
+SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
+`
+
+func (q *Queries) LockRiskAccount(ctx context.Context, dollar_1 string) error {
+	_, err := q.db.Exec(ctx, lockRiskAccount, dollar_1)
+	return err
+}
+
+const sumApprovedToday = `-- name: SumApprovedToday :one
+SELECT COALESCE(SUM(amount_minor), 0)::bigint
+FROM risk_decisions
+WHERE sender_account_id = $1
+  AND decision = 'APPROVED'
+  AND created_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Jakarta') AT TIME ZONE 'Asia/Jakarta'
+  AND created_at < (date_trunc('day', now() AT TIME ZONE 'Asia/Jakarta') + interval '1 day') AT TIME ZONE 'Asia/Jakarta'
+`
+
+func (q *Queries) SumApprovedToday(ctx context.Context, senderAccountID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, sumApprovedToday, senderAccountID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
