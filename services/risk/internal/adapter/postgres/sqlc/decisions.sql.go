@@ -12,6 +12,25 @@ import (
 	"github.com/google/uuid"
 )
 
+const countDecisionsSince = `-- name: CountDecisionsSince :one
+SELECT count(*)::bigint
+FROM risk_decisions
+WHERE sender_account_id = $1
+  AND created_at >= $2
+`
+
+type CountDecisionsSinceParams struct {
+	SenderAccountID uuid.UUID
+	CreatedAt       time.Time
+}
+
+func (q *Queries) CountDecisionsSince(ctx context.Context, arg CountDecisionsSinceParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countDecisionsSince, arg.SenderAccountID, arg.CreatedAt)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const insertDecision = `-- name: InsertDecision :execrows
 INSERT INTO risk_decisions (id, transfer_id, sender_account_id, amount_minor, currency, decision, reason_code, rules_hit, created_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)

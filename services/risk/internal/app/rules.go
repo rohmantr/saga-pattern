@@ -111,6 +111,7 @@ func parseDailyLimit(raw []byte) (dailyLimitParams, error) {
 type ruleSet struct {
 	maxPerTx   *maxPerTxParams
 	dailyLimit *dailyLimitParams
+	velocity   *velocityParams
 }
 
 func loadRules(rows []domain.RiskRule) ruleSet {
@@ -128,20 +129,28 @@ func loadRules(rows []domain.RiskRule) ruleSet {
 			if p, err := parseDailyLimit(row.Params); err == nil {
 				rs.dailyLimit = &p
 			}
+		case codeVelocity:
+			var p velocityParams
+			if err := json.Unmarshal(row.Params, &p); err == nil && p.WindowSeconds > 0 && p.MaxCount > 0 {
+				rs.velocity = &p
+			}
 		}
 	}
 	return rs
 }
 
 // breached returns the codes of every active rule the transfer exceeds, in
-// priority order (MAX_PER_TX first, then DAILY_LIMIT).
-func (rs ruleSet) breached(amount, spentToday int64) []string {
+// priority order (MAX_PER_TX, then DAILY_LIMIT, then VELOCITY).
+func (rs ruleSet) breached(amount, spentToday, recentCount int64) []string {
 	var hit []string
 	if rs.maxPerTx != nil && amount > rs.maxPerTx.AmountMinor {
 		hit = append(hit, codeMaxPerTx)
 	}
 	if rs.dailyLimit != nil && spentToday+amount > rs.dailyLimit.AmountMinor {
 		hit = append(hit, codeDailyLimit)
+	}
+	if rs.velocity != nil && recentCount >= rs.velocity.MaxCount {
+		hit = append(hit, codeVelocity)
 	}
 	return hit
 }

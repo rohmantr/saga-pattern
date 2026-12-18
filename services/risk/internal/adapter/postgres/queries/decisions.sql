@@ -13,3 +13,9 @@ WHERE sender_account_id = $1
 
 -- name: LockRiskAccount :exec
 SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0));
+
+-- name: CountDecisionsSince :one
+SELECT count(*)::bigint
+FROM risk_decisions
+WHERE sender_account_id = $1
+  AND created_at >= $2;

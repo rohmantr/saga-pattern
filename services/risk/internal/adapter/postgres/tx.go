@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -21,6 +22,13 @@ func (t *tx) LockSenderAccount(ctx context.Context, senderID uuid.UUID) error {
 
 func (t *tx) ApprovedToday(ctx context.Context, senderID uuid.UUID) (int64, error) {
 	return t.q.SumApprovedToday(ctx, senderID)
+}
+
+func (t *tx) DecisionsSince(ctx context.Context, senderID uuid.UUID, since time.Time) (int64, error) {
+	return t.q.CountDecisionsSince(ctx, sqlc.CountDecisionsSinceParams{
+		SenderAccountID: senderID,
+		CreatedAt:       since,
+	})
 }
 
 func (t *tx) InsertDecision(ctx context.Context, d domain.RiskDecision) (bool, error) {

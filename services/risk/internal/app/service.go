@@ -73,7 +73,15 @@ func (s *Service) HandleTransferInitiated() idempotency.Handler[Tx] {
 				return nil, idempotency.OutcomeRetryable, fmt.Errorf("risk: sum approved today: %w", err)
 			}
 		}
-		rulesHit := rules.breached(amount, spentToday)
+		var recentCount int64
+		if rules.velocity != nil {
+			since := time.Now().UTC().Add(-time.Duration(rules.velocity.WindowSeconds) * time.Second)
+			recentCount, err = tx.DecisionsSince(ctx, senderID, since)
+			if err != nil {
+				return nil, idempotency.OutcomeRetryable, fmt.Errorf("risk: count recent decisions: %w", err)
+			}
+		}
+		rulesHit := rules.breached(amount, spentToday, recentCount)
 		decision := domain.RiskDecision{
 			ID:              decisionID,
 			TransferID:      transferID,
