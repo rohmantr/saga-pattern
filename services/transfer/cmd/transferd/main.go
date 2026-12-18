@@ -105,15 +105,6 @@ func run() error {
 		}, store, sagaHandler); err != nil {
 			return err
 		}
-		if cfg.RiskStubEnabled {
-			if err := startConsumer(ctx, &consumerWG, js, cfg.EventBus, log, eventbus.ConsumerConfig{
-				Stream:        eventbus.StreamTransfer,
-				Durable:       "risk-stub",
-				FilterSubject: eventbus.SubjectTransferInitiated,
-			}, store, app.RiskStubHandler()); err != nil {
-				return err
-			}
-		}
 	} else {
 		log.Info("nats disabled; outbox relay and saga consumers inactive")
 	}
@@ -155,7 +146,6 @@ func run() error {
 		"idempotency_ttl", cfg.IdempotencyTTL.String(),
 		"cleanup_interval", cfg.IdempotencyCleanupInterval.String(),
 		"nats_enabled", js != nil,
-		"risk_stub", cfg.RiskStubEnabled,
 		"timeout_scan_interval", cfg.TimeoutScanInterval.String())
 
 	var serveFailure error
