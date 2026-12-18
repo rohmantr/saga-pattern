@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
@@ -125,6 +127,216 @@ func TestDeliveryFailureStaysPending(t *testing.T) {
 	assertStatus(t, ctx, f, domain.StatusPending, 1, "500")
 	if n := notificationCount(t, "PENDING"); n < 1 {
 		t.Errorf("payflow_notifications_total{status=PENDING} = %v, want >= 1", n)
+	}
+}
+
+// A transient failure is retried after the backoff delay and the target sees
+// the same event once more; the second 2xx ends the retries.
+func TestDeliveryRetriesTransientFailureThenSends(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.run(t, f.event(uuid.Must(uuid.NewV7()), eventbus.SubjectTransferCompleted, "transfer.completed", f.completed))
+
+	var attempts int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if atomic.AddInt32(&attempts, 1) == 1 {
+			http.Error(w, "boom", http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+	sender := webhook.New(target.URL, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+
+	sent, err := f.svc.RunDeliveryOnce(ctx, sender, 10)
+	if err != nil {
+		t.Fatalf("first delivery: %v", err)
+	}
+	if sent != 0 {
+		t.Fatalf("delivered = %d, want 0", sent)
+	}
+	assertStatus(t, ctx, f, domain.StatusPending, 1, "500")
+	if got := dueIn(t, ctx, f); got < 500*time.Millisecond || got > 2*time.Second {
+		t.Errorf("next attempt in %s, want about 1s", got)
+	}
+
+	// Still backing off: a sweep right away must not hit the target again.
+	if sent, err = f.svc.RunDeliveryOnce(ctx, sender, 10); err != nil || sent != 0 {
+		t.Fatalf("backoff sweep = %d, %v; want 0, nil", sent, err)
+	}
+	if got := atomic.LoadInt32(&attempts); got != 1 {
+		t.Fatalf("target attempts = %d, want 1 before the backoff elapses", got)
+	}
+
+	makeDue(t, ctx, f)
+	if sent, err = f.svc.RunDeliveryOnce(ctx, sender, 10); err != nil || sent != 1 {
+		t.Fatalf("retry sweep = %d, %v; want 1, nil", sent, err)
+	}
+	assertStatus(t, ctx, f, domain.StatusSent, 2, "")
+	if sent, err = f.svc.RunDeliveryOnce(ctx, sender, 10); err != nil || sent != 0 {
+		t.Fatalf("post-sent sweep = %d, %v; want 0, nil", sent, err)
+	}
+	if got := atomic.LoadInt32(&attempts); got != 2 {
+		t.Errorf("target attempts = %d, want exactly 2", got)
+	}
+}
+
+// Retryable failures are rescheduled on the fixed schedule; the sixth failed
+// attempt is terminal.
+func TestDeliveryBackoffScheduleThenFailed(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.run(t, f.event(uuid.Must(uuid.NewV7()), eventbus.SubjectTransferCompleted, "transfer.completed", f.completed))
+
+	var attempts int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&attempts, 1)
+		http.Error(w, "boom", http.StatusServiceUnavailable)
+	}))
+	defer target.Close()
+	sender := webhook.New(target.URL, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+
+	schedule := []time.Duration{time.Second, 5 * time.Second, 30 * time.Second, 2 * time.Minute, 5 * time.Minute}
+	for i, want := range schedule {
+		if sent, err := f.svc.RunDeliveryOnce(ctx, sender, 10); err != nil || sent != 0 {
+			t.Fatalf("attempt %d = %d, %v; want 0, nil", i+1, sent, err)
+		}
+		assertStatus(t, ctx, f, domain.StatusPending, i+1, "503")
+		if got := dueIn(t, ctx, f); got < want-2*time.Second || got > want+3*time.Second {
+			t.Errorf("next attempt in %s after failure %d, want about %s", got, i+1, want)
+		}
+		makeDue(t, ctx, f)
+	}
+
+	// The sixth failed attempt is permanent: no further retry is scheduled.
+	if sent, err := f.svc.RunDeliveryOnce(ctx, sender, 10); err != nil || sent != 0 {
+		t.Fatalf("sixth attempt = %d, %v; want 0, nil", sent, err)
+	}
+	assertStatus(t, ctx, f, domain.StatusFailed, 6, "503")
+	if sent, err := f.svc.RunDeliveryOnce(ctx, sender, 10); err != nil || sent != 0 {
+		t.Fatalf("sweep after exhaustion = %d, %v; want 0, nil", sent, err)
+	}
+	if got := atomic.LoadInt32(&attempts); got != 6 {
+		t.Errorf("target attempts = %d, want exactly 6", got)
+	}
+}
+
+// A 4xx other than 408/429 is the target refusing the payload: FAILED at once.
+func TestDeliveryPermanentFailureMarksFailed(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.run(t, f.event(uuid.Must(uuid.NewV7()), eventbus.SubjectTransferCompleted, "transfer.completed", f.completed))
+
+	var attempts int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&attempts, 1)
+		http.Error(w, "no such endpoint", http.StatusBadRequest)
+	}))
+	defer target.Close()
+	sender := webhook.New(target.URL, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+
+	if sent, err := f.svc.RunDeliveryOnce(ctx, sender, 10); err != nil || sent != 0 {
+		t.Fatalf("delivery = %d, %v; want 0, nil", sent, err)
+	}
+	assertStatus(t, ctx, f, domain.StatusFailed, 1, "400")
+	makeDue(t, ctx, f)
+	if sent, err := f.svc.RunDeliveryOnce(ctx, sender, 10); err != nil || sent != 0 {
+		t.Fatalf("sweep after permanent failure = %d, %v; want 0, nil", sent, err)
+	}
+	if got := atomic.LoadInt32(&attempts); got != 1 {
+		t.Errorf("target attempts = %d, want exactly 1", got)
+	}
+}
+
+// Status classification: 5xx, 408 and 429 retry; other 4xx are permanent.
+func TestDeliveryClassifiesStatus(t *testing.T) {
+	cases := []struct {
+		status int
+		want   domain.Status
+	}{
+		{http.StatusInternalServerError, domain.StatusPending},
+		{http.StatusBadGateway, domain.StatusPending},
+		{http.StatusRequestTimeout, domain.StatusPending},
+		{http.StatusTooManyRequests, domain.StatusPending},
+		{http.StatusNotFound, domain.StatusFailed},
+		{http.StatusUnprocessableEntity, domain.StatusFailed},
+		{http.StatusUnauthorized, domain.StatusFailed},
+	}
+	for _, tc := range cases {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			ctx := context.Background()
+			f := newFixture(t)
+			f.run(t, f.event(uuid.Must(uuid.NewV7()), eventbus.SubjectTransferCompleted, "transfer.completed", f.completed))
+			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+			}))
+			defer target.Close()
+			sender := webhook.New(target.URL, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+			if _, err := f.svc.RunDeliveryOnce(ctx, sender, 10); err != nil {
+				t.Fatalf("delivery: %v", err)
+			}
+			assertStatus(t, ctx, f, tc.want, 1, "")
+		})
+	}
+}
+
+// A target that cannot be reached is a retryable network failure.
+func TestDeliveryNetworkErrorIsRetryable(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.run(t, f.event(uuid.Must(uuid.NewV7()), eventbus.SubjectTransferCompleted, "transfer.completed", f.completed))
+
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	url := target.URL
+	target.Close()
+
+	sender := webhook.New(url, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	if sent, err := f.svc.RunDeliveryOnce(ctx, sender, 10); err != nil || sent != 0 {
+		t.Fatalf("delivery = %d, %v; want 0, nil", sent, err)
+	}
+	assertStatus(t, ctx, f, domain.StatusPending, 1, "webhook: post")
+}
+
+// A target that does not answer within the per-attempt timeout is retryable.
+func TestDeliveryTimeoutIsRetryable(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for the per-attempt timeout")
+	}
+	ctx := context.Background()
+	f := newFixture(t)
+	f.run(t, f.event(uuid.Must(uuid.NewV7()), eventbus.SubjectTransferCompleted, "transfer.completed", f.completed))
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(6 * time.Second)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	sender := webhook.New(target.URL, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	start := time.Now()
+	if sent, err := f.svc.RunDeliveryOnce(ctx, sender, 10); err != nil || sent != 0 {
+		t.Fatalf("delivery = %d, %v; want 0, nil", sent, err)
+	}
+	if elapsed := time.Since(start); elapsed > 5500*time.Millisecond {
+		t.Errorf("attempt took %s, want it bounded by the 5s timeout", elapsed)
+	}
+	assertStatus(t, ctx, f, domain.StatusPending, 1, "deadline exceeded")
+}
+
+func dueIn(t *testing.T, ctx context.Context, f fixture) time.Duration {
+	t.Helper()
+	var next time.Time
+	if err := f.pool.QueryRow(ctx, "SELECT next_attempt_at FROM notifications WHERE transfer_id = $1", f.transfer).
+		Scan(&next); err != nil {
+		t.Fatalf("next_attempt_at: %v", err)
+	}
+	return time.Until(next)
+}
+
+func makeDue(t *testing.T, ctx context.Context, f fixture) {
+	t.Helper()
+	if _, err := f.pool.Exec(ctx, "UPDATE notifications SET next_attempt_at = now() - interval '1 second' WHERE transfer_id = $1", f.transfer); err != nil {
+		t.Fatalf("make due: %v", err)
 	}
 }
 

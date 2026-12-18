@@ -10,8 +10,38 @@ import (
 	"github.com/rohmantr/saga-pattern/services/notification/internal/domain"
 )
 
+// backoffSchedule is the fixed delay before the next attempt, keyed by the
+// number of failed attempts so far.
+var backoffSchedule = []time.Duration{
+	time.Second,
+	5 * time.Second,
+	30 * time.Second,
+	2 * time.Minute,
+	5 * time.Minute,
+	15 * time.Minute,
+}
+
+// maxAttempts is the number of failed attempts after which a notification is
+// permanently FAILED.
+const maxAttempts = 6
+
+// attemptTimeout bounds one delivery attempt.
+const attemptTimeout = 5 * time.Second
+
+func backoff(attempts int) time.Duration {
+	if attempts < 1 {
+		return backoffSchedule[0]
+	}
+	if attempts > len(backoffSchedule) {
+		return backoffSchedule[len(backoffSchedule)-1]
+	}
+	return backoffSchedule[attempts-1]
+}
+
 // RunDeliveryOnce delivers the notifications due now, at most batch of them,
-// and returns how many the target accepted.
+// and returns how many the target accepted. A retryable failure is rescheduled
+// on the backoff schedule; a permanent one, or the last allowed attempt, marks
+// the notification FAILED.
 func (s *Service) RunDeliveryOnce(ctx context.Context, sender Sender, batch int) (int, error) {
 	if batch <= 0 {
 		return 0, nil
@@ -23,21 +53,37 @@ func (s *Service) RunDeliveryOnce(ctx context.Context, sender Sender, batch int)
 	delivered := 0
 	for _, n := range due {
 		attempts := n.Attempts + 1
-		if err := sender.Send(ctx, n); err != nil {
-			if uerr := s.store.RecordAttempt(ctx, n.ID, attempts, err.Error(), time.Now().UTC()); uerr != nil {
-				return delivered, fmt.Errorf("notification: record attempt: %w", uerr)
+		sendErr := s.deliver(ctx, sender, n)
+		if sendErr == nil {
+			if err := s.store.MarkSent(ctx, n.ID, attempts); err != nil {
+				return delivered, fmt.Errorf("notification: mark sent: %w", err)
 			}
-			metrics.IncNotification(string(domain.StatusPending))
+			metrics.IncNotification(string(domain.StatusSent))
+			delivered++
 			continue
 		}
-		if err := s.store.MarkSent(ctx, n.ID, attempts); err != nil {
-			return delivered, fmt.Errorf("notification: mark sent: %w", err)
+		if !domain.Retryable(sendErr) || attempts >= maxAttempts {
+			if err := s.store.MarkFailed(ctx, n.ID, attempts, sendErr.Error()); err != nil {
+				return delivered, fmt.Errorf("notification: mark failed: %w", err)
+			}
+			metrics.IncNotification(string(domain.StatusFailed))
+			continue
 		}
-		metrics.IncNotification(string(domain.StatusSent))
-		delivered++
+		nextAttemptAt := time.Now().UTC().Add(backoff(attempts))
+		if err := s.store.RecordAttempt(ctx, n.ID, attempts, sendErr.Error(), nextAttemptAt); err != nil {
+			return delivered, fmt.Errorf("notification: record attempt: %w", err)
+		}
+		metrics.IncNotification(string(domain.StatusPending))
 	}
 	return delivered, nil
 }
+
+func (s *Service) deliver(ctx context.Context, sender Sender, n domain.Notification) error {
+	attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
+	defer cancel()
+	return sender.Send(attemptCtx, n)
+}
+
 
 // RunDelivery sweeps due notifications immediately and then on every tick
 // until ctx is cancelled.

@@ -82,6 +82,14 @@ func (s *Store) MarkSent(ctx context.Context, id uuid.UUID, attempts int) error 
 	})
 }
 
+func (s *Store) MarkFailed(ctx context.Context, id uuid.UUID, attempts int, lastError string) error {
+	return sqlc.New(s.pool).MarkNotificationFailed(ctx, sqlc.MarkNotificationFailedParams{
+		ID:        id,
+		Attempts:  int64(attempts),
+		LastError: lastError,
+	})
+}
+
 func (s *Store) RecordAttempt(ctx context.Context, id uuid.UUID, attempts int, lastError string, nextAttemptAt time.Time) error {
 	return sqlc.New(s.pool).RecordNotificationAttempt(ctx, sqlc.RecordNotificationAttemptParams{
 		ID:            id,
