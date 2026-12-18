@@ -116,6 +116,58 @@ func TestMaxPerTxRejectsOverLimit(t *testing.T) {
 	wantBalance(t, ctx, ledgerPool, receiverID, 10_000_000)
 }
 
+// BND-022: DAILY_LIMIT accumulates APPROVED transfers of one sender in the
+// Jakarta calendar day; an approval at the budget passes and the next attempt
+// fails with DAILY_LIMIT_EXCEEDED.
+func TestDailyLimitAccumulatesEndToEnd(t *testing.T) {
+	if testing.Short() {
+		t.Skip("e2e starts services and containers")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+
+	ledgerPool, ledgerDSN := ledgerDB(t)
+	riskPool, riskDSN := riskDB(t)
+	_, transferDSN := transferDB(t)
+	natsURL := testdb.NATS(t)
+	senderID, receiverID, owner := seedLedger(t, ctx, ledgerPool, 20_000_000)
+
+	// Lower the seed budget so the scenario stays fast; rules are re-read per decision.
+	if _, err := riskPool.Exec(ctx, `UPDATE risk_rules SET params = '{"amount_minor": 3000000}' WHERE code = 'DAILY_LIMIT'`); err != nil {
+		t.Fatalf("override daily limit: %v", err)
+	}
+
+	startLedger(t, ctx, ledgerDSN, natsURL, nil)
+	startRisk(t, ctx, riskDSN, natsURL, nil)
+	transferAddr := startTransfer(t, ctx, transferDSN, natsURL, nil).addr
+
+	firstID := createTransfer(t, ctx, transferAddr, owner, senderID, receiverID, "2000000")
+	waitTransferDetail(t, ctx, transferAddr, owner, firstID, "COMPLETED")
+
+	atBudgetID := createTransfer(t, ctx, transferAddr, owner, senderID, receiverID, "1000000")
+	waitTransferDetail(t, ctx, transferAddr, owner, atBudgetID, "COMPLETED")
+
+	overID := createTransfer(t, ctx, transferAddr, owner, senderID, receiverID, "1000")
+	detail := waitTransferDetail(t, ctx, transferAddr, owner, overID, "FAILED")
+	if detail.FailureReason == nil || *detail.FailureReason != reason.DailyLimitExceeded {
+		t.Fatalf("failure_reason = %v, want %s", detail.FailureReason, reason.DailyLimitExceeded)
+	}
+
+	var decision, reasonCode string
+	var rulesHit []string
+	if err := riskPool.QueryRow(ctx, `
+		SELECT decision, reason_code, rules_hit FROM risk_decisions WHERE transfer_id = $1`, overID).
+		Scan(&decision, &reasonCode, &rulesHit); err != nil {
+		t.Fatalf("decision row: %v", err)
+	}
+	if decision != "REJECTED" || reasonCode != reason.DailyLimitExceeded || len(rulesHit) != 1 || rulesHit[0] != "DAILY_LIMIT" {
+		t.Errorf("decision/reason/rules_hit = %q/%q/%v, want REJECTED/%s/[DAILY_LIMIT]", decision, reasonCode, rulesHit, reason.DailyLimitExceeded)
+	}
+
+	wantBalance(t, ctx, ledgerPool, senderID, 17_000_000)
+	wantBalance(t, ctx, ledgerPool, receiverID, 3_000_000)
+}
+
 func waitForCount(t *testing.T, ctx context.Context, pool *pgxpool.Pool, query string, want int, args ...any) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)

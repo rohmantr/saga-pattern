@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -36,10 +37,13 @@ func newFixture(t *testing.T) fixture {
 
 func newFixtureAmount(t *testing.T, amount int64) fixture {
 	t.Helper()
-	pool := testdb.Pool(t, migrations.Up)
+	return newFixtureOn(t, testdb.Pool(t, migrations.Up), uuid.Must(uuid.NewV7()), amount)
+}
+
+func newFixtureOn(t *testing.T, pool *pgxpool.Pool, senderID uuid.UUID, amount int64) fixture {
+	t.Helper()
 	store := postgres.New(pool)
 	transferID := uuid.Must(uuid.NewV7())
-	senderID := uuid.Must(uuid.NewV7())
 	payload, err := proto.Marshal(&pb.TransferInitiated{
 		TransferId:      transferID.String(),
 		SenderAccountId: senderID.String(),
@@ -251,6 +255,125 @@ func TestRiskHandlerMaxPerTxBoundary(t *testing.T) {
 	}
 }
 
+// BND-022: DAILY_LIMIT sums the APPROVED decisions of one sender in the
+// Jakarta calendar day. A rejected attempt does not consume budget, and an
+// approval at the exact remaining budget still passes.
+func TestRiskHandlerDailyLimit(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.Pool(t, migrations.Up)
+	sender := uuid.Must(uuid.NewV7())
+	setRuleParams(t, pool, "DAILY_LIMIT", `{"amount_minor": 500000}`)
+
+	first := newFixtureOn(t, pool, sender, 300_000)
+	runDecision(t, first)
+	assertDecision(t, ctx, pool, first.transfer, "APPROVED", "")
+
+	over := newFixtureOn(t, pool, sender, 300_000)
+	runDecision(t, over)
+	assertDecision(t, ctx, pool, over.transfer, "REJECTED", reason.DailyLimitExceeded)
+	assertRulesHit(t, ctx, pool, over.transfer, "DAILY_LIMIT")
+	assertOutboxCount(t, ctx, pool, eventbus.SubjectRiskRejected, over.transfer, 1)
+
+	atBudget := newFixtureOn(t, pool, sender, 200_000)
+	runDecision(t, atBudget)
+	assertDecision(t, ctx, pool, atBudget.transfer, "APPROVED", "")
+
+	overByOne := newFixtureOn(t, pool, sender, 1)
+	runDecision(t, overByOne)
+	assertDecision(t, ctx, pool, overByOne.transfer, "REJECTED", reason.DailyLimitExceeded)
+	assertRulesHit(t, ctx, pool, overByOne.transfer, "DAILY_LIMIT")
+}
+
+// BND-022: a repeated transfer.initiated does not shift the daily aggregate.
+func TestRiskHandlerDailyLimitDuplicateEvent(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.Pool(t, migrations.Up)
+	sender := uuid.Must(uuid.NewV7())
+	setRuleParams(t, pool, "DAILY_LIMIT", `{"amount_minor": 500000}`)
+
+	first := newFixtureOn(t, pool, sender, 300_000)
+	for range 4 {
+		res := idempotency.Run(ctx, first.store, "risk-transfer-initiated", first.event(uuid.Must(uuid.NewV7())), first.svc.HandleTransferInitiated())
+		if res.Err != nil || res.Poison {
+			t.Fatalf("run: %+v", res)
+		}
+	}
+
+	second := newFixtureOn(t, pool, sender, 200_000)
+	runDecision(t, second)
+	assertDecision(t, ctx, pool, second.transfer, "APPROVED", "")
+}
+
+// BND-022: two parallel transfers that each fit under the remaining daily
+// budget but not together yield exactly one approval.
+func TestRiskHandlerDailyLimitConcurrency(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.Pool(t, migrations.Up)
+	sender := uuid.Must(uuid.NewV7())
+	setRuleParams(t, pool, "DAILY_LIMIT", `{"amount_minor": 500000}`)
+
+	fixtures := []fixture{
+		newFixtureOn(t, pool, sender, 300_000),
+		newFixtureOn(t, pool, sender, 300_000),
+	}
+	var wg sync.WaitGroup
+	for _, f := range fixtures {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res := idempotency.Run(ctx, f.store, "risk-transfer-initiated", f.event(uuid.Must(uuid.NewV7())), f.svc.HandleTransferInitiated())
+			if res.Err != nil || res.Poison {
+				t.Errorf("run: %+v", res)
+			}
+		}()
+	}
+	wg.Wait()
+
+	var approved, rejected int
+	for _, f := range fixtures {
+		var decision, reasonCode string
+		if err := pool.QueryRow(ctx, `
+			SELECT decision, reason_code FROM risk_decisions WHERE transfer_id = $1`, f.transfer).
+			Scan(&decision, &reasonCode); err != nil {
+			t.Fatalf("decision row: %v", err)
+		}
+		switch {
+		case decision == "APPROVED" && reasonCode == "":
+			approved++
+		case decision == "REJECTED" && reasonCode == reason.DailyLimitExceeded:
+			rejected++
+		default:
+			t.Errorf("transfer %s: decision/reason = %q/%q", f.transfer, decision, reasonCode)
+		}
+	}
+	if approved != 1 || rejected != 1 {
+		t.Errorf("approved/rejected = %d/%d, want 1/1", approved, rejected)
+	}
+
+	var spent int64
+	if err := pool.QueryRow(ctx, `
+		SELECT COALESCE(sum(amount_minor), 0) FROM risk_decisions
+		WHERE sender_account_id = $1 AND decision = 'APPROVED'`, sender).Scan(&spent); err != nil {
+		t.Fatalf("sum approved: %v", err)
+	}
+	if spent != 300_000 {
+		t.Errorf("approved sum = %d, want 300000", spent)
+	}
+}
+
+// BND-022: when MAX_PER_TX and DAILY_LIMIT are both breached, rules_hit keeps
+// every code and reason_code follows the fixed priority with MAX_PER_TX first.
+func TestRiskHandlerRulesHitPriority(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.Pool(t, migrations.Up)
+	setRuleParams(t, pool, "DAILY_LIMIT", `{"amount_minor": 500000}`)
+
+	f := newFixtureOn(t, pool, uuid.Must(uuid.NewV7()), 10_000_001)
+	runDecision(t, f)
+	assertDecision(t, ctx, pool, f.transfer, "REJECTED", reason.MaxPerTxExceeded)
+	assertRulesHit(t, ctx, pool, f.transfer, "MAX_PER_TX", "DAILY_LIMIT")
+}
+
 // BND-022: a disabled MAX_PER_TX row is skipped, so an over-limit amount is
 // still approved while the row stays in the table.
 func TestRiskHandlerDisabledRuleSkipped(t *testing.T) {
@@ -338,6 +461,15 @@ func TestValidateSeed(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name: "invalid daily limit params",
+			mutate: func(t *testing.T, pool *pgxpool.Pool) {
+				if _, err := pool.Exec(ctx, "UPDATE risk_rules SET params = '{\"amount_minor\": 0}' WHERE code = 'DAILY_LIMIT'"); err != nil {
+					t.Fatalf("update params: %v", err)
+				}
+			},
+			wantErr: true,
+		},
+		{
 			name: "disabled row still counts as seeded",
 			mutate: func(t *testing.T, pool *pgxpool.Pool) {
 				if _, err := pool.Exec(ctx, "UPDATE risk_rules SET enabled = false WHERE code = 'DAILY_LIMIT'"); err != nil {
@@ -360,6 +492,53 @@ func TestValidateSeed(t *testing.T) {
 				t.Errorf("ValidateSeed = %v, want nil", err)
 			}
 		})
+	}
+}
+
+func runDecision(t *testing.T, f fixture) {
+	t.Helper()
+	res := idempotency.Run(context.Background(), f.store, "risk-transfer-initiated", f.event(uuid.Must(uuid.NewV7())), f.svc.HandleTransferInitiated())
+	if res.Err != nil || res.Poison {
+		t.Fatalf("run: %+v", res)
+	}
+}
+
+func setRuleParams(t *testing.T, pool *pgxpool.Pool, code, params string) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), "UPDATE risk_rules SET params = $2::jsonb WHERE code = $1", code, params); err != nil {
+		t.Fatalf("set %s params: %v", code, err)
+	}
+}
+
+func assertDecision(t *testing.T, ctx context.Context, pool *pgxpool.Pool, transferID uuid.UUID, wantDecision, wantReason string) {
+	t.Helper()
+	var decision, reasonCode string
+	if err := pool.QueryRow(ctx, `
+		SELECT decision, reason_code FROM risk_decisions WHERE transfer_id = $1`, transferID).
+		Scan(&decision, &reasonCode); err != nil {
+		t.Fatalf("decision row: %v", err)
+	}
+	if decision != wantDecision || reasonCode != wantReason {
+		t.Errorf("decision/reason = %q/%q, want %q/%q", decision, reasonCode, wantDecision, wantReason)
+	}
+}
+
+func assertRulesHit(t *testing.T, ctx context.Context, pool *pgxpool.Pool, transferID uuid.UUID, want ...string) {
+	t.Helper()
+	var rulesHit []string
+	if err := pool.QueryRow(ctx, `
+		SELECT rules_hit FROM risk_decisions WHERE transfer_id = $1`, transferID).Scan(&rulesHit); err != nil {
+		t.Fatalf("rules_hit: %v", err)
+	}
+	if len(rulesHit) != len(want) {
+		t.Errorf("rules_hit = %v, want %v", rulesHit, want)
+		return
+	}
+	for i := range want {
+		if rulesHit[i] != want[i] {
+			t.Errorf("rules_hit = %v, want %v", rulesHit, want)
+			return
+		}
 	}
 }
 

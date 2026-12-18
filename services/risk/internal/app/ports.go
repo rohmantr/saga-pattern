@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 
+	"github.com/google/uuid"
+
 	"github.com/rohmantr/saga-pattern/pkg/idempotency"
 	"github.com/rohmantr/saga-pattern/pkg/outbox"
 	"github.com/rohmantr/saga-pattern/services/risk/internal/domain"
@@ -12,6 +14,8 @@ import (
 // the transaction and its deadlock retry.
 type Tx interface {
 	idempotency.Tx
+	LockSenderAccount(ctx context.Context, senderID uuid.UUID) error
+	ApprovedToday(ctx context.Context, senderID uuid.UUID) (int64, error)
 	InsertDecision(ctx context.Context, d domain.RiskDecision) (bool, error)
 	ListRules(ctx context.Context) ([]domain.RiskRule, error)
 }

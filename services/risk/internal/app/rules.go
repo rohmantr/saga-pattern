@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/rohmantr/saga-pattern/pkg/reason"
 	"github.com/rohmantr/saga-pattern/services/risk/internal/domain"
 )
 
@@ -68,14 +69,8 @@ func validateParams(code string, raw []byte) error {
 		_, err := parseMaxPerTx(raw)
 		return err
 	case codeDailyLimit:
-		var p dailyLimitParams
-		if err := json.Unmarshal(raw, &p); err != nil {
-			return err
-		}
-		if p.AmountMinor <= 0 {
-			return errors.New("params.amount_minor must be > 0")
-		}
-		return nil
+		_, err := parseDailyLimit(raw)
+		return err
 	case codeVelocity:
 		var p velocityParams
 		if err := json.Unmarshal(raw, &p); err != nil {
@@ -100,30 +95,69 @@ func parseMaxPerTx(raw []byte) (maxPerTxParams, error) {
 	return p, nil
 }
 
+func parseDailyLimit(raw []byte) (dailyLimitParams, error) {
+	var p dailyLimitParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return p, err
+	}
+	if p.AmountMinor <= 0 {
+		return p, errors.New("params.amount_minor must be > 0")
+	}
+	return p, nil
+}
+
 // ruleSet holds the enabled rules with valid params; disabled or invalid rows
 // are skipped so a bad row degrades to "rule off", never to a bad decision.
 type ruleSet struct {
-	maxPerTx *maxPerTxParams
+	maxPerTx   *maxPerTxParams
+	dailyLimit *dailyLimitParams
 }
 
 func loadRules(rows []domain.RiskRule) ruleSet {
 	var rs ruleSet
 	for _, row := range rows {
-		if !row.Enabled || row.Code != codeMaxPerTx {
+		if !row.Enabled {
 			continue
 		}
-		if p, err := parseMaxPerTx(row.Params); err == nil {
-			rs.maxPerTx = &p
+		switch row.Code {
+		case codeMaxPerTx:
+			if p, err := parseMaxPerTx(row.Params); err == nil {
+				rs.maxPerTx = &p
+			}
+		case codeDailyLimit:
+			if p, err := parseDailyLimit(row.Params); err == nil {
+				rs.dailyLimit = &p
+			}
 		}
 	}
 	return rs
 }
 
-// breached returns the codes of every active rule the amount exceeds, in
-// evaluation order (MAX_PER_TX first).
-func (rs ruleSet) breached(amount int64) []string {
+// breached returns the codes of every active rule the transfer exceeds, in
+// priority order (MAX_PER_TX first, then DAILY_LIMIT).
+func (rs ruleSet) breached(amount, spentToday int64) []string {
+	var hit []string
 	if rs.maxPerTx != nil && amount > rs.maxPerTx.AmountMinor {
-		return []string{codeMaxPerTx}
+		hit = append(hit, codeMaxPerTx)
 	}
-	return nil
+	if rs.dailyLimit != nil && spentToday+amount > rs.dailyLimit.AmountMinor {
+		hit = append(hit, codeDailyLimit)
+	}
+	return hit
+}
+
+// reasonFor maps the first breached code, already in priority order, to its
+// canonical reason.
+func reasonFor(rulesHit []string) string {
+	for _, code := range rulesHit {
+		switch code {
+		case codeMaxPerTx:
+			return reason.MaxPerTxExceeded
+		case codeDailyLimit:
+			return reason.DailyLimitExceeded
+		case codeVelocity:
+			return reason.VelocityExceeded
+		}
+	}
+	return ""
 }

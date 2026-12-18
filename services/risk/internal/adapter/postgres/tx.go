@@ -15,6 +15,14 @@ type tx struct {
 	q *sqlc.Queries
 }
 
+func (t *tx) LockSenderAccount(ctx context.Context, senderID uuid.UUID) error {
+	return t.q.LockRiskAccount(ctx, senderID.String())
+}
+
+func (t *tx) ApprovedToday(ctx context.Context, senderID uuid.UUID) (int64, error) {
+	return t.q.SumApprovedToday(ctx, senderID)
+}
+
 func (t *tx) InsertDecision(ctx context.Context, d domain.RiskDecision) (bool, error) {
 	rulesHit := d.RulesHit
 	if rulesHit == nil {
