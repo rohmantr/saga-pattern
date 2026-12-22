@@ -60,6 +60,9 @@ Where they disagree, the TRD wins; record any deliberate deviation in an ADR.
 - Coverage targets (NFR-MNT-05): domain packages at least 80%;
   `auth/crypto`, `audit/chain`, `fee` at least 90%.
 - Tests reference the TRD requirement IDs they pin (TRD v1 17.2).
+- Counter-reading test helpers return `uint64`, never `float64`: the money
+  guard rejects float in `services/` and the guard is the contract, not a
+  nuisance to route around.
 - Every new endpoint gets an authorization test covering object ownership
   (BOLA) and roles (NFR-MNT-06).
 - New behavior ships with tests; bug fixes ship with a regression test.

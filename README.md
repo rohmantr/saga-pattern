@@ -30,6 +30,8 @@ Specs and architecture decisions live in the vault, not the repo: TRD v1 (Tier 1
 | `make invariants` | CI-sized invariant harness: 200 transfers, seed 42, real processes + testcontainers |
 | `make invariants-full` | 10,000-transfer invariant run; local AC gate, not CI |
 | `make lint` | golangci-lint when installed, else `go vet` |
+| `make check` | everything CI runs, minus the container jobs: gofmt, vet, build, guards, tests, sqlc drift, lint |
+| `make vuln` | `govulncheck` and `gitleaks` (installs them when missing) |
 | `make fmt` / `make tidy` | gofmt / go mod tidy |
 | `make sqlc` | Regenerate ledger and transfer query code with pinned sqlc |
 | `make proto` | Regenerate protobuf event code with buf |
