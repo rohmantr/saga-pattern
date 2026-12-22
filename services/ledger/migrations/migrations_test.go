@@ -25,7 +25,7 @@ func TestMigrateUpDown(t *testing.T) {
 	if err := m.Up(); err != nil {
 		t.Fatalf("up: %v", err)
 	}
-	for _, table := range []string{"accounts", "ledger_transactions", "ledger_entries", "holds", "outbox", "processed_events"} {
+	for _, table := range []string{"accounts", "ledger_transactions", "ledger_entries", "holds", "outbox", "processed_events", "reconciliation_runs"} {
 		if !tableExists(t, pool, table) {
 			t.Errorf("table %s missing after up", table)
 		}
@@ -53,7 +53,7 @@ func TestMigrateUpDown(t *testing.T) {
 	if err := m.Down(); err != nil {
 		t.Fatalf("down: %v", err)
 	}
-	for _, table := range []string{"accounts", "ledger_transactions", "ledger_entries", "holds", "outbox", "processed_events"} {
+	for _, table := range []string{"accounts", "ledger_transactions", "ledger_entries", "holds", "outbox", "processed_events", "reconciliation_runs"} {
 		if tableExists(t, pool, table) {
 			t.Errorf("table %s still present after down", table)
 		}

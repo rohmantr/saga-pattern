@@ -17,6 +17,9 @@ func (s *Service) RunHoldExpiryOnce(ctx context.Context, limit int) (int, error)
 	if limit <= 0 {
 		return 0, nil
 	}
+	// Events from this worker react to older holds; consumers link them to
+	// the original trace instead of restarting it.
+	ctx = eventbus.MarkReactive(ctx)
 	released := 0
 	err := s.store.RunTx(ctx, func(tx Tx) error {
 		holds, err := tx.LockExpiredHolds(ctx, limit)
@@ -31,7 +34,7 @@ func (s *Service) RunHoldExpiryOnce(ctx context.Context, limit int) (int, error)
 			if !did {
 				continue
 			}
-			ev, err := buildLedgerEvent(h.TransferID, "", "", eventbus.SubjectLedgerFundsReleased,
+			ev, err := buildLedgerEvent(ctx, h.TransferID, "", "", eventbus.SubjectLedgerFundsReleased,
 				"ledger.funds.released",
 				&pb.LedgerFundsReleased{TransferId: h.TransferID.String(), HoldId: hold.ID.String()})
 			if err != nil {
@@ -48,7 +51,7 @@ func (s *Service) RunHoldExpiryOnce(ctx context.Context, limit int) (int, error)
 		return 0, err
 	}
 	for range released {
-		metrics.IncHoldExpired(ledgerProducer)
+		metrics.IncHoldExpired()
 	}
 	return released, nil
 }
@@ -63,11 +66,11 @@ func RunHoldExpiry(ctx context.Context, svc *Service, interval time.Duration, li
 		case <-ticker.C:
 			n, err := svc.RunHoldExpiryOnce(ctx, limit)
 			if err != nil {
-				log.Error("hold expiry sweep", "error", err)
+				log.ErrorContext(ctx, "hold expiry sweep", "error", err)
 				continue
 			}
 			if n > 0 {
-				log.Info("hold expiry released", "holds", n)
+				log.InfoContext(ctx, "hold expiry released", "holds", n)
 			}
 		}
 	}

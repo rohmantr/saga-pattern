@@ -7,6 +7,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/rohmantr/saga-pattern/pkg/httpx"
+	"github.com/rohmantr/saga-pattern/pkg/metrics"
 	"github.com/rohmantr/saga-pattern/services/transfer/internal/app"
 )
 
@@ -15,6 +16,7 @@ import (
 func New(svc *app.Service, appEnv string, ready func(context.Context) error) http.Handler {
 	r := chi.NewRouter()
 	r.Use(httpx.RequestID)
+	r.Use(metrics.Middleware("transfer-service"))
 	r.Get("/healthz", httpx.Healthz)
 	r.Get("/readyz", httpx.Readyz(ready).ServeHTTP)
 

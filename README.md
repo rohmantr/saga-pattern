@@ -23,16 +23,20 @@ Specs and architecture decisions live in the vault, not the repo: TRD v1 (Tier 1
 
 | Command | Effect |
 |---|---|
-| `make up` | create `.env` from `.env.example` if missing, start Tier 1 infra: Postgres 19, NATS JetStream, Redis |
+| `make up` | create `.env` from `.env.example` if missing, start Tier 1 infra: Postgres 19, NATS JetStream, Redis, OTel Collector, Tempo, Prometheus, Grafana |
 | `make down` | stop containers, keep volumes |
 | `make reset` | stop containers and delete volumes |
-| `make test` | `go test -race ./...` |
+| `make test` | `go test -race ./...` (the `invariants` build tag is excluded) |
+| `make invariants` | CI-sized invariant harness: 200 transfers, seed 42, real processes + testcontainers |
+| `make invariants-full` | 10,000-transfer invariant run; local AC gate, not CI |
 | `make lint` | golangci-lint when installed, else `go vet` |
 | `make fmt` / `make tidy` | gofmt / go mod tidy |
 | `make sqlc` | Regenerate ledger and transfer query code with pinned sqlc |
 | `make proto` | Regenerate protobuf event code with buf |
 
 Tier 2 infra (MinIO, Mailpit) uses the `tier2` profile: `docker compose -f deploy/docker-compose.yml --env-file .env --profile tier2 up -d`.
+
+The invariant harness lives in `test/invariants` behind the `invariants` build tag, so plain `go test ./...` skips it. It takes `INVARIANTS_TRANSFERS` (default 200) and `INVARIANTS_SEED` (default 42); the latest results are recorded in [`docs/perf/invariants.md`](docs/perf/invariants.md).
 
 ## Configuration
 
@@ -41,6 +45,8 @@ Every host-facing deployment value — image tags, host ports, credentials — c
 `make up` copies `.env.example` to `.env` on first run; edit `.env` to change anything. Defaults: Postgres 19, NATS 4222 (HTTP 8222), Redis 6379, MinIO 9000 (console 9001), Mailpit SMTP 1025 (UI 8025). Credentials are throwaway local values, and `.env` is gitignored.
 
 Postgres creates one database per service on first start (see [`deploy/README.md`](deploy/README.md)). Mock SMTP uses Mailpit instead of the TRD's MailHog: MailHog is unmaintained and amd64-only, while Mailpit speaks the same SMTP (1025) and UI (8025) endpoints.
+
+Prometheus and Grafana are part of the default profile. Grafana provisions its datasources and the five dashboards from `deploy/grafana/` on startup; the entry point is http://localhost:3000 (login from `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD`). Prometheus scrapes the host services at `host.docker.internal:8081..8084` and loads the alert rules from `deploy/prometheus/rules/`.
 
 ## Ledger service
 
@@ -103,3 +109,12 @@ Both services serve `GET /metrics` (Prometheus text format, no auth until M8) bu
 `payflow_dlq_messages_total`. Poison and over-retried messages land in `payflow.dlq.<consumer>`;
 `go run ./tools/dlqctl list|inspect|replay` handles them (replay needs `--yes`), see
 [`docs/runbooks/dlq.md`](docs/runbooks/dlq.md).
+
+## Notification service (M5/M6)
+
+Notification consumes `transfer.completed` and `transfer.failed` and writes one `PENDING`
+notification row; a delivery worker sends it to the webhook target and retries on a backoff
+schedule. Its handler returns no outbox events, so notification has **no relay by design**: it
+never writes outbox rows and therefore publishes no `payflow_outbox_pending{service}` series.
+The `outbox` table exists in its schema only for the shared idempotent-consumer transaction
+shape; the outbox backlog alert consequently covers transfer, ledger and risk only.

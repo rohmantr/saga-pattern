@@ -38,6 +38,7 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	obCfg.Service = "risk-service"
 	cfg.Outbox = obCfg
 	return cfg, nil
 }

@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/rohmantr/saga-pattern/pkg/metrics"
 	"github.com/rohmantr/saga-pattern/pkg/money"
 	"github.com/rohmantr/saga-pattern/pkg/outbox"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/adapter/postgres/sqlc"
@@ -48,7 +50,9 @@ func (t *tx) AccountByOwner(ctx context.Context, ownerID uuid.UUID, currency dom
 }
 
 func (t *tx) LockAccounts(ctx context.Context, ids []uuid.UUID) ([]domain.Account, error) {
+	start := time.Now()
 	rows, err := t.q.LockAccounts(ctx, ids)
+	metrics.ObserveDBLockWait("ledger-service", time.Since(start))
 	if err != nil {
 		return nil, err
 	}

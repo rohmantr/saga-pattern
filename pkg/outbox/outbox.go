@@ -36,6 +36,12 @@ type Store interface {
 	RunRelayTx(ctx context.Context, fn func(tx RelayTx) error) error
 }
 
+// PendingStore optionally reports unpublished rows so the relay can publish
+// the outbox_pending gauge. Stores without it simply skip the gauge.
+type PendingStore interface {
+	PendingOutbox(ctx context.Context) (int, error)
+}
+
 // Writer writes event rows in the caller's transaction (ADR-003).
 type Writer struct{}
 

@@ -2,8 +2,10 @@ COMPOSE := docker compose -f deploy/docker-compose.yml --env-file .env
 TIER2 := $(COMPOSE) --profile tier2
 
 SQLC_VERSION := v1.31.1
+SEED ?= 42
+TRANSFERS ?= 200
 
-.PHONY: up down reset test lint fmt tidy sqlc proto
+.PHONY: up down reset test invariants invariants-full lint fmt tidy sqlc proto
 
 .env:
 	cp .env.example .env
@@ -19,6 +21,12 @@ reset: .env ## Stop containers and delete volumes
 
 test:
 	go test -race ./...
+
+invariants: ## Run CI-sized invariant property test (TRANSFERS=200 SEED=42 by default)
+	INVARIANTS_SEED=$(SEED) INVARIANTS_TRANSFERS=$(TRANSFERS) go test -v -tags=invariants -timeout 300s ./test/invariants/...
+
+invariants-full: ## Run full 10k invariant test (local AC gate, not CI)
+	INVARIANTS_SEED=$(SEED) INVARIANTS_TRANSFERS=10000 go test -v -tags=invariants -timeout 1800s ./test/invariants/...
 
 lint:
 	@GL=$$(command -v golangci-lint || echo "$$(go env GOPATH)/bin/golangci-lint"); \

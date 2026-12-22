@@ -129,6 +129,22 @@ func counterValue(t *testing.T, name, labelName, labelValue string) int64 {
 	return 0
 }
 
+// sampleValue reads a counter with no labels.
+func sampleValue(t *testing.T, name string) int64 {
+	t.Helper()
+	families, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	for _, family := range families {
+		if family.GetName() != name || len(family.GetMetric()) == 0 {
+			continue
+		}
+		return int64(family.GetMetric()[0].GetCounter().GetValue())
+	}
+	return 0
+}
+
 func (f ledgerFixture) countHolds(t *testing.T, transferID uuid.UUID) int {
 	t.Helper()
 	var n int
@@ -299,14 +315,14 @@ func TestReleaseAfterCaptureIsNoopAndCountsStale(t *testing.T) {
 	transferID := uuid.Must(uuid.NewV7())
 	f.run(t, f.holdEvent(t, transferID, time.Now().Add(time.Minute)))
 	f.run(t, f.captureEvent(t, transferID))
-	before := counterValue(t, "payflow_stale_event_total", "service", "ledger-service")
+	before := counterValue(t, "payflow_stale_event_total", "consumer", "ledger-saga")
 
 	f.run(t, f.releaseEvent(t, transferID))
 
 	if n := f.outboxCount(t, eventbus.SubjectLedgerFundsReleased); n != 0 {
 		t.Errorf("funds.released rows = %d, want 0 after capture", n)
 	}
-	if after := counterValue(t, "payflow_stale_event_total", "service", "ledger-service"); after != before+1 {
+	if after := counterValue(t, "payflow_stale_event_total", "consumer", "ledger-saga"); after != before+1 {
 		t.Errorf("stale events %v -> %v, want +1", before, after)
 	}
 }
@@ -385,7 +401,7 @@ func TestHoldExpiryWorkerKeepsHeldInvariant(t *testing.T) {
 	if got := f.heldAmount(t, f.sender); got != 30_000 {
 		t.Fatalf("held before sweep = %d, want 30000", got)
 	}
-	before := counterValue(t, "payflow_hold_expired_total", "service", "ledger-service")
+	before := sampleValue(t, "payflow_hold_expired_total")
 
 	n, err := f.svc.RunHoldExpiryOnce(f.ctx, 10)
 	if err != nil {
@@ -401,7 +417,7 @@ func TestHoldExpiryWorkerKeepsHeldInvariant(t *testing.T) {
 	if got := f.heldAmount(t, f.sender); got != heldSum {
 		t.Errorf("held_amount = %d, want %d (sum of HELD holds)", got, heldSum)
 	}
-	if after := counterValue(t, "payflow_hold_expired_total", "service", "ledger-service"); after != before+3 {
+	if after := sampleValue(t, "payflow_hold_expired_total"); after != before+3 {
 		t.Errorf("hold_expired_total %v -> %v, want +3", before, after)
 	}
 }

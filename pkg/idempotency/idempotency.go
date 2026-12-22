@@ -122,6 +122,33 @@ func Run[T Tx](ctx context.Context, store Store[T], consumer string, ev Event, h
 	return Result{Business: outcome == OutcomeBusiness}
 }
 
+// Consume runs the consumer wrapper for each message, counting processed and
+// redelivered messages per consumer. It is the one emission point shared by
+// every service's consume goroutine.
+func Consume[T Tx](ctx context.Context, js jetstream.JetStream, store Store[T], consumer string, cfg eventbus.Config, msg jetstream.Msg, h Handler[T]) Result {
+	if meta, err := msg.Metadata(); err == nil && meta.NumDelivered > 1 {
+		metrics.IncConsumerRedelivery(consumer)
+	}
+	res := HandleMsg(ctx, js, store, consumer, cfg, msg, h)
+	metrics.IncConsumerProcessed(consumer, consumedResult(res))
+	return res
+}
+
+func consumedResult(res Result) string {
+	switch {
+	case res.Poison:
+		return "poison"
+	case res.Err != nil:
+		return "error"
+	case res.Skipped:
+		return "duplicate"
+	case res.Business:
+		return "business"
+	default:
+		return "ok"
+	}
+}
+
 // HandleMsg decodes a JetStream message envelope, runs h idempotently, and
 // applies Ack / NakWithDelay / DLQ+Term according to the outcome.
 func HandleMsg[T Tx](ctx context.Context, js jetstream.JetStream, store Store[T], consumer string, cfg eventbus.Config, msg jetstream.Msg, h Handler[T]) Result {

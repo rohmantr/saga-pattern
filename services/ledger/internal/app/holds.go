@@ -6,8 +6,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/rohmantr/saga-pattern/pkg/audit"
+	"github.com/rohmantr/saga-pattern/pkg/metrics"
 	"github.com/rohmantr/saga-pattern/pkg/money"
 	"github.com/rohmantr/saga-pattern/pkg/reason"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/domain"
@@ -36,6 +40,11 @@ func (s *Service) Hold(ctx context.Context, in HoldInput) (domain.Hold, error) {
 }
 
 func (s *Service) HoldTx(ctx context.Context, tx Tx, in HoldInput) (domain.Hold, error) {
+	ctx, span := otel.Tracer(ledgerProducer).Start(ctx, "ledger.hold",
+		trace.WithAttributes(attribute.String("transfer_id", in.TransferID.String())))
+	defer span.End()
+	start := time.Now()
+	defer func() { metrics.ObserveLedgerTx("hold", time.Since(start)) }()
 	if in.TransferID == uuid.Nil {
 		return domain.Hold{}, domain.ErrInvalidOperation
 	}
@@ -151,6 +160,11 @@ func (s *Service) Capture(ctx context.Context, transferID, receiverID uuid.UUID)
 }
 
 func (s *Service) CaptureTx(ctx context.Context, tx Tx, transferID, receiverID uuid.UUID) (domain.Transaction, error) {
+	ctx, span := otel.Tracer(ledgerProducer).Start(ctx, "ledger.capture",
+		trace.WithAttributes(attribute.String("transfer_id", transferID.String())))
+	defer span.End()
+	start := time.Now()
+	defer func() { metrics.ObserveLedgerTx("capture", time.Since(start)) }()
 	if transferID == uuid.Nil {
 		return domain.Transaction{}, domain.ErrInvalidOperation
 	}
@@ -239,6 +253,11 @@ func (s *Service) Release(ctx context.Context, transferID uuid.UUID) (domain.Hol
 // ReleaseTx always records a release tombstone, so a late hold is rejected. The
 // bool reports whether funds were actually released (no event otherwise).
 func (s *Service) ReleaseTx(ctx context.Context, tx Tx, transferID uuid.UUID, code string) (domain.Hold, bool, error) {
+	ctx, span := otel.Tracer(ledgerProducer).Start(ctx, "ledger.release",
+		trace.WithAttributes(attribute.String("transfer_id", transferID.String())))
+	defer span.End()
+	start := time.Now()
+	defer func() { metrics.ObserveLedgerTx("release", time.Since(start)) }()
 	if transferID == uuid.Nil {
 		return domain.Hold{}, false, domain.ErrInvalidOperation
 	}

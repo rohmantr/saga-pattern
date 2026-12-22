@@ -1,0 +1,90 @@
+groups:
+  - name: payflow-slo
+    rules:
+      # Multi-window burn rate against a 99.9% success SLO (TRD v1 §14.4).
+      # failure ratio = failed / all terminal transfers; burn rate = ratio / 0.001.
+      - alert: TransferFailedBurnRateFast
+        expr: |
+          (
+            sum(rate(payflow_transfers_total{status="FAILED"}[5m]))
+            /
+            sum(rate(payflow_transfers_total[5m]))
+          ) / 0.001 > 14.4
+          and
+          (
+            sum(rate(payflow_transfers_total{status="FAILED"}[1h]))
+            /
+            sum(rate(payflow_transfers_total[1h]))
+          ) / 0.001 > 14.4
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "Transfer failure burn rate is burning the 99.9% SLO fast"
+          description: "5m and 1h failure ratios both exceed 14.4x the error budget."
+
+      - alert: TransferFailedBurnRateSlow
+        expr: |
+          (
+            sum(rate(payflow_transfers_total{status="FAILED"}[30m]))
+            /
+            sum(rate(payflow_transfers_total[30m]))
+          ) / 0.001 > 6
+          and
+          (
+            sum(rate(payflow_transfers_total{status="FAILED"}[6h]))
+            /
+            sum(rate(payflow_transfers_total[6h]))
+          ) / 0.001 > 6
+        for: 15m
+        labels:
+          severity: page
+        annotations:
+          summary: "Transfer failure burn rate is burning the 99.9% SLO slowly"
+          description: "30m and 6h failure ratios both exceed 6x the error budget."
+
+  - name: payflow-outbox
+    rules:
+      - alert: OutboxBacklogHigh
+        expr: max by (service) (payflow_outbox_pending) > 100
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "Outbox backlog on {{ $labels.service }} is above 100 rows"
+          description: "{{ $labels.service }} has {{ $value }} unpublished outbox rows for 5 minutes; the relay is falling behind."
+
+  - name: payflow-dlq
+    rules:
+      - alert: DLQMessagesIncreasing
+        expr: sum by (consumer) (increase(payflow_dlq_messages_total[5m])) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "New dead-letter messages for {{ $labels.consumer }}"
+          description: "{{ $labels.consumer }} routed {{ $value }} message(s) to the DLQ in the last 5 minutes."
+
+  - name: payflow-reconciliation
+    rules:
+      # Invariant checks are page (TRD §14.4); dangling_transfer is a recovery
+      # symptom, not fund damage, so it warns (ADR-022). total_balance is the
+      # derived I-7: it fires only when account_balance also fires, so it stays
+      # off this page to avoid a duplicate alert for one corruption.
+      - alert: ReconciliationMismatch
+        expr: sum by (check) (increase(payflow_reconciliation_mismatch_total{check!~"dangling_transfer|total_balance"}[10m])) > 0
+        for: 0m
+        labels:
+          severity: page
+        annotations:
+          summary: "Reconciliation check {{ $labels.check }} found money mismatch"
+          description: "{{ $labels.check }} recorded {{ $value }} new mismatch(es) in the last 10 minutes."
+
+      - alert: ReconciliationDanglingTransfer
+        expr: sum by (check) (increase(payflow_reconciliation_mismatch_total{check="dangling_transfer"}[10m])) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Transfers are dangling past their deadline"
+          description: "{{ $value }} transfer(s) crossed deadline_at + 2m without reaching a final status."

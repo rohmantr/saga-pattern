@@ -19,6 +19,9 @@ import (
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/domain"
 )
 
+// ledgerConsumer is the durable name of the ledger saga consumer.
+const ledgerConsumer = "ledger-saga"
+
 func (s *Service) EventHandler() idempotency.Handler[Tx] {
 	return func(ctx context.Context, tx Tx, ev idempotency.Event) ([]outbox.Event, idempotency.Outcome, error) {
 		switch ev.Subject {
@@ -74,7 +77,7 @@ func (s *Service) handleHoldRequested(ctx context.Context, tx Tx, ev idempotency
 	}
 	if holdErr != nil {
 		if code, ok := holdFailureReason(holdErr); ok {
-			outEv, buildErr := buildLedgerEvent(transferID, ev.ID.String(), ev.TraceID,
+			outEv, buildErr := buildLedgerEvent(ctx, transferID, ev.ID.String(), ev.TraceID,
 				eventbus.SubjectLedgerHoldFailed, "ledger.hold.failed",
 				&pb.LedgerHoldFailed{TransferId: transferID.String(), Reason: code})
 			if buildErr != nil {
@@ -85,7 +88,7 @@ func (s *Service) handleHoldRequested(ctx context.Context, tx Tx, ev idempotency
 		return nil, idempotency.OutcomeRetryable, holdErr
 	}
 
-	outEv, err := buildLedgerEvent(transferID, ev.ID.String(), ev.TraceID,
+	outEv, err := buildLedgerEvent(ctx, transferID, ev.ID.String(), ev.TraceID,
 		eventbus.SubjectLedgerFundsHeld, "ledger.funds.held",
 		&pb.LedgerFundsHeld{TransferId: transferID.String(), HoldId: hold.ID.String()})
 	if err != nil {
@@ -111,7 +114,7 @@ func (s *Service) handleCaptureRequested(ctx context.Context, tx Tx, ev idempote
 	txn, err := s.CaptureTx(ctx, tx, transferID, receiverID)
 	if err != nil {
 		if reason, ok := captureFailureReason(err); ok {
-			outEv, buildErr := buildLedgerEvent(transferID, ev.ID.String(), ev.TraceID,
+			outEv, buildErr := buildLedgerEvent(ctx, transferID, ev.ID.String(), ev.TraceID,
 				eventbus.SubjectLedgerCaptureFailed, "ledger.capture.failed",
 				&pb.LedgerCaptureFailed{TransferId: transferID.String(), Reason: reason})
 			if buildErr != nil {
@@ -122,7 +125,7 @@ func (s *Service) handleCaptureRequested(ctx context.Context, tx Tx, ev idempote
 		return nil, idempotency.OutcomeRetryable, err
 	}
 
-	outEv, err := buildLedgerEvent(transferID, ev.ID.String(), ev.TraceID,
+	outEv, err := buildLedgerEvent(ctx, transferID, ev.ID.String(), ev.TraceID,
 		eventbus.SubjectLedgerTransferCaptured, "ledger.transfer.captured",
 		&pb.LedgerTransferCaptured{TransferId: transferID.String(), LedgerTxId: txn.ID.String()})
 	if err != nil {
@@ -131,7 +134,7 @@ func (s *Service) handleCaptureRequested(ctx context.Context, tx Tx, ev idempote
 	return []outbox.Event{outEv}, idempotency.OutcomeOK, nil
 }
 
-func buildLedgerEvent(transferID uuid.UUID, causationID, traceID, subject, eventType string, msg proto.Message) (outbox.Event, error) {
+func buildLedgerEvent(ctx context.Context, transferID uuid.UUID, causationID, traceID, subject, eventType string, msg proto.Message) (outbox.Event, error) {
 	evID, err := domain.NewID()
 	if err != nil {
 		return outbox.Event{}, err
@@ -140,10 +143,7 @@ func buildLedgerEvent(transferID uuid.UUID, causationID, traceID, subject, event
 	if err != nil {
 		return outbox.Event{}, err
 	}
-	ev, err := outbox.NewEvent("ledger", transferID, subject, raw, map[string]string{
-		eventbus.HeaderTraceparent:   traceID,
-		eventbus.HeaderCorrelationID: transferID.String(),
-	})
+	ev, err := outbox.NewEvent("ledger", transferID, subject, raw, eventbus.TraceHeaders(ctx, transferID.String()))
 	if err != nil {
 		return outbox.Event{}, err
 	}
@@ -232,11 +232,11 @@ func (s *Service) handleReleaseRequested(ctx context.Context, tx Tx, ev idempote
 	}
 	if !released {
 		if hold.Status == domain.HoldStatusCaptured {
-			metrics.IncStaleEvent(ledgerProducer)
+			metrics.IncStaleEvent(ledgerConsumer, ev.Type)
 		}
 		return nil, idempotency.OutcomeOK, nil
 	}
-	outEv, err := buildLedgerEvent(transferID, ev.ID.String(), ev.TraceID,
+	outEv, err := buildLedgerEvent(ctx, transferID, ev.ID.String(), ev.TraceID,
 		eventbus.SubjectLedgerFundsReleased, "ledger.funds.released",
 		&pb.LedgerFundsReleased{TransferId: transferID.String(), HoldId: hold.ID.String()})
 	if err != nil {

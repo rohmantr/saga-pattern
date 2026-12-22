@@ -22,6 +22,12 @@ type Config struct {
 	ExpiryBatch    int
 	EventBus       eventbus.Config
 	Outbox         outbox.Config
+
+	// TransferDatabaseURL enables reconciliation; empty disables the job.
+	TransferDatabaseURL string
+	ReconcileInterval   time.Duration
+	ReconcileFullHour   int
+	ReconcileFullMinute int
 }
 
 func Load() (Config, error) {
@@ -68,6 +74,28 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	obCfg.Service = "ledger-service"
 	cfg.Outbox = obCfg
+
+	// Reconciliation is opt-in: without a transfer DB it stays off and readiness
+	// stays green (ADR-022).
+	cfg.TransferDatabaseURL = config.String("TRANSFER_DATABASE_URL", "")
+	reconInterval, err := config.PositiveDuration("RECONCILE_INTERVAL", 5*time.Minute)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.ReconcileInterval = reconInterval
+	if cfg.ReconcileFullHour, err = config.Int("RECONCILE_FULL_HOUR", 2); err != nil {
+		return Config{}, err
+	}
+	if cfg.ReconcileFullHour < 0 || cfg.ReconcileFullHour > 23 {
+		return Config{}, errors.New("config: RECONCILE_FULL_HOUR must be within [0, 23]")
+	}
+	if cfg.ReconcileFullMinute, err = config.Int("RECONCILE_FULL_MINUTE", 0); err != nil {
+		return Config{}, err
+	}
+	if cfg.ReconcileFullMinute < 0 || cfg.ReconcileFullMinute > 59 {
+		return Config{}, errors.New("config: RECONCILE_FULL_MINUTE must be within [0, 59]")
+	}
 	return cfg, nil
 }

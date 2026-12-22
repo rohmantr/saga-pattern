@@ -74,6 +74,14 @@ type ProcessedEvent struct {
 	ProcessedAt time.Time
 }
 
+type ReconciliationRun struct {
+	ID         uuid.UUID
+	StartedAt  time.Time
+	FinishedAt time.Time
+	Mode       string
+	Checks     []byte
+}
+
 type ReleaseTombstone struct {
 	TransferID uuid.UUID
 	Reason     pgtype.Text
