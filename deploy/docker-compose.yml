@@ -62,6 +62,58 @@ services:
       retries: 12
       start_period: 10s
 
+  otel-collector:
+    image: ${OTEL_COLLECTOR_IMAGE:?OTEL_COLLECTOR_IMAGE is not set}
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "${OTEL_HTTP_PORT:?OTEL_HTTP_PORT is not set}:4318"
+      - "${OTEL_GRPC_PORT:?OTEL_GRPC_PORT is not set}:4317"
+    depends_on:
+      - tempo
+
+  tempo:
+    image: ${TEMPO_IMAGE:?TEMPO_IMAGE is not set}
+    command: ["-config.file=/etc/tempo/tempo.yaml"]
+    volumes:
+      - ./tempo.yaml:/etc/tempo/tempo.yaml:ro
+      - tempodata:/var/tempo
+    ports:
+      - "${TEMPO_HTTP_PORT:?TEMPO_HTTP_PORT is not set}:3200"
+
+  prometheus:
+    image: ${PROMETHEUS_IMAGE:?PROMETHEUS_IMAGE is not set}
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/rules:/etc/prometheus/rules:ro
+      - promdata:/prometheus
+    ports:
+      - "${PROMETHEUS_PORT:?PROMETHEUS_PORT is not set}:9090"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - tempo
+
+  grafana:
+    image: ${GRAFANA_IMAGE:?GRAFANA_IMAGE is not set}
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:?GRAFANA_ADMIN_USER is not set}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD is not set}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafanadata:/var/lib/grafana
+    ports:
+      - "${GRAFANA_PORT:?GRAFANA_PORT is not set}:3000"
+    depends_on:
+      - prometheus
+      - tempo
+
   mailpit:
     image: ${MAILPIT_IMAGE:?MAILPIT_IMAGE is not set}
     profiles: ["tier2"]
@@ -73,3 +125,6 @@ volumes:
   pgdata:
   natsdata:
   miniodata:
+  tempodata:
+  promdata:
+  grafanadata:

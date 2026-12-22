@@ -10,15 +10,19 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	_ "time/tzdata" // Asia/Jakarta must resolve without the host zoneinfo.
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel"
 
 	"github.com/rohmantr/saga-pattern/pkg/eventbus"
 	"github.com/rohmantr/saga-pattern/pkg/httpx"
 	"github.com/rohmantr/saga-pattern/pkg/idempotency"
 	"github.com/rohmantr/saga-pattern/pkg/logger"
 	"github.com/rohmantr/saga-pattern/pkg/metrics"
+	"github.com/rohmantr/saga-pattern/pkg/otelx"
 	"github.com/rohmantr/saga-pattern/pkg/outbox"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/adapter/httpapi"
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/adapter/postgres"
@@ -26,6 +30,8 @@ import (
 	"github.com/rohmantr/saga-pattern/services/ledger/internal/config"
 	"github.com/rohmantr/saga-pattern/services/ledger/migrations"
 )
+
+const jakartaZone = "Asia/Jakarta"
 
 func main() {
 	if err := run(); err != nil {
@@ -35,6 +41,10 @@ func main() {
 }
 
 func run() error {
+	if len(os.Args) > 1 && os.Args[1] == "recon" {
+		return runRecon(os.Args[2:])
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -43,8 +53,21 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	otelCfg, err := otelx.LoadConfig("ledger-service")
+	if err != nil {
+		return err
+	}
+	otelCfg.Environment = cfg.AppEnv
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	tp, err := otelx.New(ctx, otelCfg)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = otelx.Shutdown(ctx, tp) }()
+	if tp == nil {
+		log.InfoContext(ctx, "tracing disabled; OTEL_EXPORTER_OTLP_ENDPOINT is empty")
+	}
 
 	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
 	if err != nil {
@@ -106,16 +129,18 @@ func run() error {
 		go func() {
 			defer consumerWG.Done()
 			if err := eventbus.Consume(ctx, cons, func(cctx context.Context, msg jetstream.Msg) {
-				res := idempotency.HandleMsg(cctx, js, store, consumerName, cfg.EventBus, msg, handler)
+				consCtx, span := eventbus.ConsumeSpan(cctx, otel.Tracer("ledger-service"), msg)
+				defer span.End()
+				res := idempotency.Consume(consCtx, js, store, consumerName, cfg.EventBus, msg, handler)
 				if res.Err != nil {
-					log.Error("consumer message failed", "consumer", consumerName, "subject", msg.Subject(), "poison", res.Poison, "error", res.Err)
+					log.ErrorContext(consCtx, "consumer message failed", "consumer", consumerName, "subject", msg.Subject(), "poison", res.Poison, "error", res.Err)
 				}
 			}); err != nil {
-				log.Error("consumer stopped", "consumer", consumerName, "error", err)
+				log.ErrorContext(ctx, "consumer stopped", "consumer", consumerName, "error", err)
 			}
 		}()
 	} else {
-		log.Info("nats disabled; outbox relay and ledger consumers inactive")
+		log.InfoContext(ctx, "nats disabled; outbox relay and ledger consumers inactive")
 	}
 	consumerWG.Add(1)
 	go func() {
@@ -123,9 +148,33 @@ func run() error {
 		app.RunHoldExpiry(ctx, svc, cfg.ExpiryInterval, cfg.ExpiryBatch, log)
 	}()
 
+	// Reconciliation is an ops job, never on the transfer path: without a
+	// transfer DB the worker does not start and readiness stays green.
+	if cfg.TransferDatabaseURL != "" {
+		transferPool, err := pgxpool.New(ctx, cfg.TransferDatabaseURL)
+		if err != nil {
+			return fmt.Errorf("transfer db pool: %w", err)
+		}
+		defer transferPool.Close()
+		loc, err := time.LoadLocation(jakartaZone)
+		if err != nil {
+			return fmt.Errorf("zone %s: %w", jakartaZone, err)
+		}
+		rec := app.NewReconciler(store, postgres.NewTransferReader(transferPool))
+		consumerWG.Add(1)
+		go func() {
+			defer consumerWG.Done()
+			app.RunReconciliation(ctx, rec, cfg.ReconcileInterval, cfg.ReconcileFullHour, cfg.ReconcileFullMinute, loc, log)
+		}()
+		log.InfoContext(ctx, "reconciliation enabled", "interval", cfg.ReconcileInterval.String(),
+			"full_at", fmt.Sprintf("%02d:%02d %s", cfg.ReconcileFullHour, cfg.ReconcileFullMinute, jakartaZone))
+	} else {
+		log.InfoContext(ctx, "reconciliation disabled; TRANSFER_DATABASE_URL is empty")
+	}
+
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", metrics.Handler())
-	mux.Handle("/", httpapi.New(svc, cfg.AppEnv, pool.Ping))
+	mux.Handle("/", otelhttp.NewHandler(httpapi.New(svc, cfg.AppEnv, pool.Ping), "ledger-api", otelhttp.WithSpanNameFormatter(httpx.SpanNameFormatter)))
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
@@ -135,7 +184,7 @@ func run() error {
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.ListenAndServe() }()
-	log.Info("ledger listening", "addr", cfg.HTTPAddr, "env", cfg.AppEnv, "nats_enabled", js != nil,
+	log.InfoContext(ctx, "ledger listening", "addr", cfg.HTTPAddr, "env", cfg.AppEnv, "nats_enabled", js != nil,
 		"hold_expiry_interval", cfg.ExpiryInterval.String())
 
 	var serveFailure error
@@ -156,4 +205,57 @@ func run() error {
 		return serveFailure
 	}
 	return shutdownErr
+}
+
+// runRecon executes one reconciliation and exits: `ledgerd recon [--full]`.
+func runRecon(args []string) error {
+	full := false
+	for _, arg := range args {
+		if arg == "--full" || arg == "-full" {
+			full = true
+			continue
+		}
+		return fmt.Errorf("recon: unknown argument %q", arg)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if cfg.TransferDatabaseURL == "" {
+		return errors.New("recon: TRANSFER_DATABASE_URL is required")
+	}
+	log, err := logger.New(os.Stdout, cfg.LogLevel)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	ledgerPool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return fmt.Errorf("db pool: %w", err)
+	}
+	defer ledgerPool.Close()
+	transferPool, err := pgxpool.New(ctx, cfg.TransferDatabaseURL)
+	if err != nil {
+		return fmt.Errorf("transfer db pool: %w", err)
+	}
+	defer transferPool.Close()
+
+	rec := app.NewReconciler(postgres.New(ledgerPool), postgres.NewTransferReader(transferPool))
+	res, err := rec.Run(ctx, full)
+	if err != nil {
+		return err
+	}
+	total := int64(0)
+	for _, check := range app.InvariantChecks {
+		total += res.Checks[check]
+		_, _ = fmt.Fprintf(os.Stdout, "%s=%d\n", check, res.Checks[check])
+	}
+	_, _ = fmt.Fprintf(os.Stdout, "%s=%d\n", app.CheckDanglingTransfer, res.Checks[app.CheckDanglingTransfer])
+	log.InfoContext(ctx, "reconciliation complete", "mode", res.Mode, "invariant_mismatches", total)
+	if total > 0 {
+		return fmt.Errorf("recon: %d invariant mismatches", total)
+	}
+	return nil
 }

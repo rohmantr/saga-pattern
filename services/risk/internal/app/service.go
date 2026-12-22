@@ -106,9 +106,9 @@ func (s *Service) HandleTransferInitiated() idempotency.Handler[Tx] {
 
 		var outEv outbox.Event
 		if decision.Decision == domain.DecisionRejected {
-			outEv, err = buildRejected(decision, ev)
+			outEv, err = buildRejected(ctx, decision, ev)
 		} else {
-			outEv, err = buildApproved(decision, ev)
+			outEv, err = buildApproved(ctx, decision, ev)
 		}
 		if err != nil {
 			return nil, idempotency.OutcomeRetryable, err
@@ -132,7 +132,7 @@ func (s *Service) HandleTransferInitiated() idempotency.Handler[Tx] {
 	}
 }
 
-func buildApproved(decision domain.RiskDecision, ev idempotency.Event) (outbox.Event, error) {
+func buildApproved(ctx context.Context, decision domain.RiskDecision, ev idempotency.Event) (outbox.Event, error) {
 	evID, err := domain.NewID()
 	if err != nil {
 		return outbox.Event{}, err
@@ -154,10 +154,8 @@ func buildApproved(decision domain.RiskDecision, ev idempotency.Event) (outbox.E
 	if err != nil {
 		return outbox.Event{}, err
 	}
-	out, err := outbox.NewEvent("risk", decision.TransferID, eventbus.SubjectRiskApproved, raw, map[string]string{
-		eventbus.HeaderTraceparent:   ev.TraceID,
-		eventbus.HeaderCorrelationID: decision.TransferID.String(),
-	})
+	out, err := outbox.NewEvent("risk", decision.TransferID, eventbus.SubjectRiskApproved, raw,
+		eventbus.TraceHeaders(ctx, decision.TransferID.String()))
 	if err != nil {
 		return outbox.Event{}, err
 	}
@@ -165,7 +163,7 @@ func buildApproved(decision domain.RiskDecision, ev idempotency.Event) (outbox.E
 	return out, nil
 }
 
-func buildRejected(decision domain.RiskDecision, ev idempotency.Event) (outbox.Event, error) {
+func buildRejected(ctx context.Context, decision domain.RiskDecision, ev idempotency.Event) (outbox.Event, error) {
 	evID, err := domain.NewID()
 	if err != nil {
 		return outbox.Event{}, err
@@ -187,10 +185,8 @@ func buildRejected(decision domain.RiskDecision, ev idempotency.Event) (outbox.E
 	if err != nil {
 		return outbox.Event{}, err
 	}
-	out, err := outbox.NewEvent("risk", decision.TransferID, eventbus.SubjectRiskRejected, raw, map[string]string{
-		eventbus.HeaderTraceparent:   ev.TraceID,
-		eventbus.HeaderCorrelationID: decision.TransferID.String(),
-	})
+	out, err := outbox.NewEvent("risk", decision.TransferID, eventbus.SubjectRiskRejected, raw,
+		eventbus.TraceHeaders(ctx, decision.TransferID.String()))
 	if err != nil {
 		return outbox.Event{}, err
 	}

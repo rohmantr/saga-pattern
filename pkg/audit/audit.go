@@ -51,6 +51,15 @@ type Emitter struct {
 	Producer string
 }
 
+// auditHeaders carries the real W3C traceparent from ctx; the business trace_id
+// field on the envelope stays the request id.
+func auditHeaders(ctx context.Context, r Record) map[string]string {
+	h := eventbus.TraceHeaders(ctx, r.ResourceID)
+	h["actor"] = string(r.ActorType)
+	h["action"] = r.Action
+	return h
+}
+
 // Emit inserts one audit event into the outbox. The transaction must already
 // include the business effect (FR-AUD-01).
 func (e Emitter) Emit(ctx context.Context, tx outbox.Tx, r Record) error {
@@ -102,11 +111,7 @@ func (e Emitter) Emit(ctx context.Context, tx outbox.Tx, r Record) error {
 		aggregateID,
 		eventbus.SubjectAuditRecord,
 		raw,
-		map[string]string{
-			eventbus.HeaderTraceparent: r.TraceID,
-			"actor":                    string(r.ActorType),
-			"action":                   r.Action,
-		},
+		auditHeaders(ctx, r),
 	)
 	if err != nil {
 		return err

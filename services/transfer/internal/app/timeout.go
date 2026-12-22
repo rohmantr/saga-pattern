@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/rohmantr/saga-pattern/pkg/eventbus"
 	"github.com/rohmantr/saga-pattern/pkg/metrics"
 	"github.com/rohmantr/saga-pattern/pkg/outbox"
 	"github.com/rohmantr/saga-pattern/services/transfer/internal/domain"
@@ -17,6 +18,9 @@ func (s *Service) RunTimeoutOnce(ctx context.Context, limit int) (int, error) {
 	if limit <= 0 {
 		return 0, nil
 	}
+	// Events from this worker react to older transfers; consumers link them
+	// to the original trace instead of restarting it.
+	ctx = eventbus.MarkReactive(ctx)
 	failed := 0
 	err := s.store.RunTx(ctx, func(tx Tx) error {
 		due, err := tx.LockDueTransfers(ctx, limit)
@@ -63,11 +67,11 @@ func RunTimeout(ctx context.Context, svc *Service, interval time.Duration, limit
 		case <-ticker.C:
 			n, err := svc.RunTimeoutOnce(ctx, limit)
 			if err != nil {
-				log.Error("timeout sweep", "error", err)
+				log.ErrorContext(ctx, "timeout sweep", "error", err)
 				continue
 			}
 			if n > 0 {
-				log.Info("transfers timed out", "count", n)
+				log.InfoContext(ctx, "transfers timed out", "count", n)
 			}
 		}
 	}

@@ -58,7 +58,7 @@ func writeTransferInitiated(ctx context.Context, tx outbox.Tx, tr domain.Transfe
 		tr.ID,
 		eventbus.SubjectTransferInitiated,
 		raw,
-		traceHeaders(tr.TraceID, tr.ID),
+		traceHeaders(ctx, tr.ID),
 	)
 	if err != nil {
 		return err
@@ -67,7 +67,9 @@ func writeTransferInitiated(ctx context.Context, tx outbox.Tx, tr domain.Transfe
 	return (outbox.Writer{}).Write(ctx, tx, ev)
 }
 
-func (s *Service) SagaHandler(log *slog.Logger) idempotency.Handler[Tx] {
+// SagaHandler handles risk and ledger events; consumer names the durable the
+// event arrived on so stale_event_total matches TRD labels.
+func (s *Service) SagaHandler(consumer string, log *slog.Logger) idempotency.Handler[Tx] {
 	return func(ctx context.Context, tx Tx, ev idempotency.Event) ([]outbox.Event, idempotency.Outcome, error) {
 		transferID, sagaEv, code, err := decodeSagaEvent(ev)
 		if err != nil {
@@ -85,13 +87,11 @@ func (s *Service) SagaHandler(log *slog.Logger) idempotency.Handler[Tx] {
 			return nil, idempotency.OutcomeRetryable, err
 		}
 		if res.Stale {
-			metrics.IncStaleEvent(transferProducer)
+			metrics.IncStaleEvent(consumer, ev.Type)
 			if log != nil {
-				log.Warn("stale saga event ignored",
-					"transfer_id", tr.ID.String(),
+				log.WarnContext(ctx, "stale saga event ignored",
 					"status", string(tr.Status),
 					"event_type", ev.Type,
-					"event_id", ev.ID.String(),
 				)
 			}
 			return nil, idempotency.OutcomeOK, nil
@@ -107,7 +107,12 @@ func (s *Service) SagaHandler(log *slog.Logger) idempotency.Handler[Tx] {
 // applySagaEvent writes the transition, history, audit, and commands; the saga
 // consumer and the timeout worker share it so the TRD table has one implementation.
 func (s *Service) applySagaEvent(ctx context.Context, tx Tx, tr domain.Transfer, sagaEv domain.SagaEvent, code, causationID string) ([]outbox.Event, domain.TransitionResult, error) {
+	start := time.Now()
 	res := domain.Transition(tr.Status, sagaEv, code)
+	if res.NextStatus == domain.StatusCompleted || res.NextStatus == domain.StatusFailed {
+		metrics.IncTransfer(string(res.NextStatus))
+		metrics.ObserveTransferE2E(time.Since(tr.CreatedAt), string(res.NextStatus))
+	}
 	if res.Stale {
 		return nil, res, nil
 	}
@@ -146,10 +151,11 @@ func (s *Service) applySagaEvent(ctx context.Context, tx Tx, tr domain.Transfer,
 	}); err != nil {
 		return nil, res, err
 	}
-	outEvents, err := buildSagaCommands(tr, causationID, res)
+	outEvents, err := buildSagaCommands(ctx, tr, causationID, res)
 	if err != nil {
 		return nil, res, err
 	}
+	metrics.ObserveSagaStep(string(sagaEv), time.Since(start))
 	return outEvents, res, nil
 }
 
@@ -202,7 +208,7 @@ func decodeSagaEvent(ev idempotency.Event) (uuid.UUID, domain.SagaEvent, string,
 	}
 }
 
-func buildSagaCommands(tr domain.Transfer, causationID string, res domain.TransitionResult) ([]outbox.Event, error) {
+func buildSagaCommands(ctx context.Context, tr domain.Transfer, causationID string, res domain.TransitionResult) ([]outbox.Event, error) {
 	out := make([]outbox.Event, 0, len(res.Commands))
 	for _, cmd := range res.Commands {
 		var (
@@ -270,7 +276,7 @@ func buildSagaCommands(tr domain.Transfer, causationID string, res domain.Transi
 		if err != nil {
 			return nil, err
 		}
-		ev, err := outbox.NewEvent("transfer", tr.ID, subject, raw, traceHeaders(tr.TraceID, tr.ID))
+		ev, err := outbox.NewEvent("transfer", tr.ID, subject, raw, traceHeaders(ctx, tr.ID))
 		if err != nil {
 			return nil, err
 		}
@@ -280,9 +286,8 @@ func buildSagaCommands(tr domain.Transfer, causationID string, res domain.Transi
 	return out, nil
 }
 
-func traceHeaders(traceID string, corrID uuid.UUID) map[string]string {
-	return map[string]string{
-		eventbus.HeaderTraceparent:   traceID,
-		eventbus.HeaderCorrelationID: corrID.String(),
-	}
+// traceHeaders persists the real W3C traceparent from ctx, not the request id
+// that still lives in the envelope's trace_id field.
+func traceHeaders(ctx context.Context, corrID uuid.UUID) map[string]string {
+	return eventbus.TraceHeaders(ctx, corrID.String())
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/rohmantr/saga-pattern/pkg/audit"
+	"github.com/rohmantr/saga-pattern/pkg/otelx"
 	"github.com/rohmantr/saga-pattern/services/transfer/internal/domain"
 )
 
@@ -48,6 +49,8 @@ func (s *Service) Create(ctx context.Context, in domain.CreateInput, encode Enco
 	if err != nil {
 		return CreateResult{}, err
 	}
+	// The transfer id is the log correlation id, fixed before the outbox write.
+	ctx = otelx.WithTransferID(ctx, id.String())
 	hash, err := requestHash(in)
 	if err != nil {
 		return CreateResult{}, err

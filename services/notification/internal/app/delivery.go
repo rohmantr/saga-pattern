@@ -106,9 +106,9 @@ func RunDelivery(ctx context.Context, svc *Service, sender Sender, interval time
 		case ctx.Err() != nil:
 			return
 		case err != nil:
-			log.Error("notification delivery sweep", "error", err)
+			log.ErrorContext(ctx, "notification delivery sweep", "error", err)
 		case sent > 0:
-			log.Info("notifications delivered", "count", sent)
+			log.InfoContext(ctx, "notifications delivered", "count", sent)
 		}
 		select {
 		case <-ctx.Done():

@@ -14,12 +14,15 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel"
 
 	"github.com/rohmantr/saga-pattern/pkg/eventbus"
 	"github.com/rohmantr/saga-pattern/pkg/httpx"
 	"github.com/rohmantr/saga-pattern/pkg/idempotency"
 	"github.com/rohmantr/saga-pattern/pkg/logger"
 	"github.com/rohmantr/saga-pattern/pkg/metrics"
+	"github.com/rohmantr/saga-pattern/pkg/otelx"
 	"github.com/rohmantr/saga-pattern/pkg/outbox"
 	"github.com/rohmantr/saga-pattern/services/transfer/internal/adapter/httpapi"
 	"github.com/rohmantr/saga-pattern/services/transfer/internal/adapter/postgres"
@@ -44,8 +47,21 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	otelCfg, err := otelx.LoadConfig("transfer-service")
+	if err != nil {
+		return err
+	}
+	otelCfg.Environment = cfg.AppEnv
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	tp, err := otelx.New(ctx, otelCfg)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = otelx.Shutdown(ctx, tp) }()
+	if tp == nil {
+		log.InfoContext(ctx, "tracing disabled; OTEL_EXPORTER_OTLP_ENDPOINT is empty")
+	}
 
 	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
 	if err != nil {
@@ -85,12 +101,11 @@ func run() error {
 		})
 		relay.Start(ctx)
 
-		sagaHandler := svc.SagaHandler(log)
 		if err := startConsumer(ctx, &consumerWG, js, cfg.EventBus, log, eventbus.ConsumerConfig{
 			Stream:         eventbus.StreamRisk,
 			Durable:        "transfer-saga-risk",
 			FilterSubjects: []string{eventbus.SubjectRiskApproved, eventbus.SubjectRiskRejected},
-		}, store, sagaHandler); err != nil {
+		}, store, svc.SagaHandler("transfer-saga-risk", log)); err != nil {
 			return err
 		}
 		if err := startConsumer(ctx, &consumerWG, js, cfg.EventBus, log, eventbus.ConsumerConfig{
@@ -102,16 +117,16 @@ func run() error {
 				eventbus.SubjectLedgerTransferCaptured,
 				eventbus.SubjectLedgerCaptureFailed,
 			},
-		}, store, sagaHandler); err != nil {
+		}, store, svc.SagaHandler("transfer-saga-ledger", log)); err != nil {
 			return err
 		}
 	} else {
-		log.Info("nats disabled; outbox relay and saga consumers inactive")
+		log.InfoContext(ctx, "nats disabled; outbox relay and saga consumers inactive")
 	}
 
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", metrics.Handler())
-	mux.Handle("/", httpapi.New(svc, cfg.AppEnv, pool.Ping))
+	mux.Handle("/", otelhttp.NewHandler(httpapi.New(svc, cfg.AppEnv, pool.Ping), "transfer-api", otelhttp.WithSpanNameFormatter(httpx.SpanNameFormatter)))
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
@@ -128,11 +143,11 @@ func run() error {
 		app.RunCleanup(ctx, cfg.IdempotencyCleanupInterval, func(ctx context.Context) {
 			deleted, err := cleanup.Drain(ctx)
 			if err != nil {
-				log.Error("idempotency cleanup", "error", err)
+				log.ErrorContext(ctx, "idempotency cleanup", "error", err)
 				return
 			}
 			if deleted > 0 {
-				log.Info("idempotency cleanup", "deleted", deleted)
+				log.InfoContext(ctx, "idempotency cleanup", "deleted", deleted)
 			}
 		})
 	}()
@@ -141,7 +156,7 @@ func run() error {
 		defer consumerWG.Done()
 		app.RunTimeout(ctx, svc, cfg.TimeoutScanInterval, cfg.TimeoutScanBatch, log)
 	}()
-	log.Info("transfer listening", "addr", cfg.HTTPAddr, "env", cfg.AppEnv,
+	log.InfoContext(ctx, "transfer listening", "addr", cfg.HTTPAddr, "env", cfg.AppEnv,
 		"deadline", cfg.TransferDeadline.String(),
 		"idempotency_ttl", cfg.IdempotencyTTL.String(),
 		"cleanup_interval", cfg.IdempotencyCleanupInterval.String(),
@@ -191,12 +206,14 @@ func startConsumer(
 	go func() {
 		defer wg.Done()
 		if err := eventbus.Consume(ctx, cons, func(cctx context.Context, msg jetstream.Msg) {
-			res := idempotency.HandleMsg(cctx, js, store, cc.Durable, ebCfg, msg, handler)
+			consCtx, span := eventbus.ConsumeSpan(cctx, otel.Tracer("transfer-service"), msg)
+			defer span.End()
+			res := idempotency.Consume(consCtx, js, store, cc.Durable, ebCfg, msg, handler)
 			if res.Err != nil {
-				log.Error("consumer message failed", "consumer", cc.Durable, "subject", msg.Subject(), "poison", res.Poison, "error", res.Err)
+				log.ErrorContext(consCtx, "consumer message failed", "consumer", cc.Durable, "subject", msg.Subject(), "poison", res.Poison, "error", res.Err)
 			}
 		}); err != nil {
-			log.Error("consumer stopped", "consumer", cc.Durable, "error", err)
+			log.ErrorContext(ctx, "consumer stopped", "consumer", cc.Durable, "error", err)
 		}
 	}()
 	return nil

@@ -74,7 +74,7 @@ func (s *Sender) Send(ctx context.Context, n domain.Notification) error {
 		return &domain.DeliveryError{Err: fmt.Errorf("webhook: encode %s: %w", n.EventID, err)}
 	}
 	if s.url == "" {
-		s.log.Info("notification logged: no webhook target",
+		s.log.InfoContext(ctx, "notification logged: no webhook target",
 			"event_id", n.EventID, "event_type", n.EventType, "transfer_id", n.TransferID,
 			"status", n.Outcome())
 		return nil

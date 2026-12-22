@@ -13,12 +13,15 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel"
 
 	"github.com/rohmantr/saga-pattern/pkg/eventbus"
 	"github.com/rohmantr/saga-pattern/pkg/httpx"
 	"github.com/rohmantr/saga-pattern/pkg/idempotency"
 	"github.com/rohmantr/saga-pattern/pkg/logger"
 	"github.com/rohmantr/saga-pattern/pkg/metrics"
+	"github.com/rohmantr/saga-pattern/pkg/otelx"
 	"github.com/rohmantr/saga-pattern/pkg/outbox"
 	"github.com/rohmantr/saga-pattern/services/risk/internal/adapter/httpapi"
 	"github.com/rohmantr/saga-pattern/services/risk/internal/adapter/postgres"
@@ -45,8 +48,21 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	otelCfg, err := otelx.LoadConfig("risk-service")
+	if err != nil {
+		return err
+	}
+	otelCfg.Environment = cfg.AppEnv
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	tp, err := otelx.New(ctx, otelCfg)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = otelx.Shutdown(ctx, tp) }()
+	if tp == nil {
+		log.InfoContext(ctx, "tracing disabled; OTEL_EXPORTER_OTLP_ENDPOINT is empty")
+	}
 
 	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
 	if err != nil {
@@ -106,21 +122,23 @@ func run() error {
 		go func() {
 			defer consumerWG.Done()
 			if err := eventbus.Consume(ctx, cons, func(cctx context.Context, msg jetstream.Msg) {
-				res := idempotency.HandleMsg(cctx, js, store, consumerName, cfg.EventBus, msg, handler)
+				consCtx, span := eventbus.ConsumeSpan(cctx, otel.Tracer("risk-service"), msg)
+				defer span.End()
+				res := idempotency.Consume(consCtx, js, store, consumerName, cfg.EventBus, msg, handler)
 				if res.Err != nil {
-					log.Error("consumer message failed", "consumer", consumerName, "poison", res.Poison, "error", res.Err)
+					log.ErrorContext(consCtx, "consumer message failed", "consumer", consumerName, "poison", res.Poison, "error", res.Err)
 				}
 			}); err != nil {
-				log.Error("consumer stopped", "consumer", consumerName, "error", err)
+				log.ErrorContext(ctx, "consumer stopped", "consumer", consumerName, "error", err)
 			}
 		}()
 	} else {
-		log.Info("nats disabled; outbox relay and consumer inactive")
+		log.InfoContext(ctx, "nats disabled; outbox relay and consumer inactive")
 	}
 
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", metrics.Handler())
-	mux.Handle("/", httpapi.New(pool.Ping))
+	mux.Handle("/", otelhttp.NewHandler(httpapi.New(pool.Ping), "risk-api", otelhttp.WithSpanNameFormatter(httpx.SpanNameFormatter)))
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
@@ -130,7 +148,7 @@ func run() error {
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.ListenAndServe() }()
-	log.Info("risk listening", "addr", cfg.HTTPAddr, "env", cfg.AppEnv, "nats_enabled", js != nil)
+	log.InfoContext(ctx, "risk listening", "addr", cfg.HTTPAddr, "env", cfg.AppEnv, "nats_enabled", js != nil)
 
 	var serveFailure error
 	select {

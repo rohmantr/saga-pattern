@@ -63,6 +63,13 @@ func (s *Store) RunIdempotentTx(ctx context.Context, fn func(app.Tx) error) erro
 	return s.RunTx(ctx, fn)
 }
 
+// PendingOutbox counts rows still unpublished for the outbox_pending gauge.
+func (s *Store) PendingOutbox(ctx context.Context) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, "SELECT count(*) FROM outbox WHERE published_at IS NULL").Scan(&n)
+	return n, err
+}
+
 func (s *Store) RunRelayTx(ctx context.Context, fn func(outbox.RelayTx) error) error {
 	var err error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
