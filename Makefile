@@ -5,7 +5,7 @@ SQLC_VERSION := v1.31.1
 SEED ?= 42
 TRANSFERS ?= 200
 
-.PHONY: up down reset test invariants invariants-full lint fmt tidy sqlc proto
+.PHONY: up down reset test invariants invariants-full lint fmt tidy sqlc proto check vuln
 
 .env:
 	cp .env.example .env
@@ -38,6 +38,22 @@ fmt:
 
 tidy:
 	go mod tidy
+
+check: ## Run everything CI will run, minus the container jobs, before pushing
+	@test -z "$$(gofmt -l .)" || { gofmt -l .; echo "gofmt: files need formatting" >&2; exit 1; }
+	go vet ./...
+	go build ./...
+	@tools/guards.sh
+	go test -race -count=1 ./...
+	$(MAKE) sqlc
+	@git diff --exit-code -- services/ledger/internal/adapter/postgres/sqlc services/transfer/internal/adapter/postgres/sqlc services/risk/internal/adapter/postgres/sqlc services/notification/internal/adapter/postgres/sqlc
+	$(MAKE) lint
+
+vuln: ## govulncheck and gitleaks (installs the tools when missing)
+	@command -v govulncheck >/dev/null || go install golang.org/x/vuln/cmd/govulncheck@latest
+	govulncheck ./...
+	@command -v gitleaks >/dev/null || go install github.com/zricethezav/gitleaks/v8@latest
+	gitleaks detect --source . --redact --no-banner
 
 sqlc: ## Regenerate ledger, transfer, risk and notification sqlc code (pinned version)
 	@go install github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VERSION)
