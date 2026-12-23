@@ -1,0 +1,14 @@
+.git
+.github
+bin
+coverage.out
+.env
+deploy/postgres
+deploy/nats
+deploy/grafana
+deploy/prometheus
+deploy/*.yaml
+test
+docs
+tools
+**/*_test.go

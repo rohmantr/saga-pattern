@@ -13,15 +13,18 @@ import (
 const maxHoldTTL = 10 * time.Minute
 
 type Config struct {
-	DatabaseURL    string
-	HTTPAddr       string
-	AppEnv         string
-	LogLevel       string
-	HoldTTL        time.Duration
-	ExpiryInterval time.Duration
-	ExpiryBatch    int
-	EventBus       eventbus.Config
-	Outbox         outbox.Config
+	DatabaseURL string
+	// MigrateDatabaseURL runs migrations as the owner; runtime uses DatabaseURL.
+	// Empty falls back to DatabaseURL (ADR-023).
+	MigrateDatabaseURL string
+	HTTPAddr           string
+	AppEnv             string
+	LogLevel           string
+	HoldTTL            time.Duration
+	ExpiryInterval     time.Duration
+	ExpiryBatch        int
+	EventBus           eventbus.Config
+	Outbox             outbox.Config
 
 	// TransferDatabaseURL enables reconciliation; empty disables the job.
 	TransferDatabaseURL string
@@ -40,6 +43,7 @@ func Load() (Config, error) {
 	if cfg.DatabaseURL == "" {
 		return Config{}, errors.New("config: DATABASE_URL is required")
 	}
+	cfg.MigrateDatabaseURL = config.String("MIGRATE_DATABASE_URL", cfg.DatabaseURL)
 	ttl, err := time.ParseDuration(config.String("HOLD_TTL", "120s"))
 	if err != nil {
 		return Config{}, fmt.Errorf("config: HOLD_TTL: %w", err)

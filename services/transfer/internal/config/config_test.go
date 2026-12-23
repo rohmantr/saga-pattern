@@ -118,3 +118,27 @@ func TestLoadDeadlineValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadMigrateDatabaseURL(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://svc@localhost:5432/transfer")
+	t.Setenv("MIGRATE_DATABASE_URL", "")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.MigrateDatabaseURL != cfg.DatabaseURL {
+		t.Errorf("empty MIGRATE_DATABASE_URL = %q, want fallback to DATABASE_URL %q", cfg.MigrateDatabaseURL, cfg.DatabaseURL)
+	}
+
+	t.Setenv("MIGRATE_DATABASE_URL", "postgres://owner@localhost:5432/transfer")
+	cfg, err = config.Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.MigrateDatabaseURL != "postgres://owner@localhost:5432/transfer" {
+		t.Errorf("migrate url = %q", cfg.MigrateDatabaseURL)
+	}
+	if cfg.DatabaseURL != "postgres://svc@localhost:5432/transfer" {
+		t.Errorf("runtime url must stay the service role: %q", cfg.DatabaseURL)
+	}
+}

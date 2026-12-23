@@ -9,14 +9,15 @@ import (
 )
 
 type Config struct {
-	DatabaseURL  string
-	HTTPAddr     string
-	AppEnv       string
-	LogLevel     string
-	WebhookURL   string
-	ScanInterval time.Duration
-	ScanBatch    int
-	EventBus     eventbus.Config
+	DatabaseURL        string
+	MigrateDatabaseURL string // owner role for migrations; empty falls back to DatabaseURL (ADR-023)
+	HTTPAddr           string
+	AppEnv             string
+	LogLevel           string
+	WebhookURL         string
+	ScanInterval       time.Duration
+	ScanBatch          int
+	EventBus           eventbus.Config
 }
 
 func Load() (Config, error) {
@@ -30,6 +31,7 @@ func Load() (Config, error) {
 	if cfg.DatabaseURL == "" {
 		return Config{}, errors.New("config: DATABASE_URL is required")
 	}
+	cfg.MigrateDatabaseURL = config.String("MIGRATE_DATABASE_URL", cfg.DatabaseURL)
 	var err error
 	if cfg.ScanInterval, err = config.PositiveDuration("NOTIFICATION_SCAN_INTERVAL", 5*time.Second); err != nil {
 		return Config{}, err

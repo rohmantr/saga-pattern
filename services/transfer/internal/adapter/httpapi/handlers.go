@@ -3,7 +3,6 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"time"
 
@@ -242,15 +241,14 @@ func parseID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 }
 
 func decodeCreate(w http.ResponseWriter, r *http.Request, dst *createRequest) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		httpx.WriteProblem(w, r, http.StatusBadRequest, "VALIDATION_ERROR",
-			"Body must be one JSON object with known fields and an integer amount as a string.")
+	err := httpx.DecodeJSON(w, r, dst, maxBodyBytes)
+	if errors.Is(err, httpx.ErrDecodeTrailing) {
+		httpx.WriteProblem(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "Body must contain exactly one JSON object.")
 		return false
 	}
-	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		httpx.WriteProblem(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "Body must contain exactly one JSON object.")
+	if err != nil {
+		httpx.WriteProblem(w, r, http.StatusBadRequest, "VALIDATION_ERROR",
+			"Body must be one JSON object with known fields and an integer amount as a string.")
 		return false
 	}
 	return true

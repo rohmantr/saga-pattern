@@ -14,6 +14,7 @@ const maxTransferDeadline = 10 * time.Minute
 
 type Config struct {
 	DatabaseURL                string
+	MigrateDatabaseURL         string // owner role for migrations; empty falls back to DatabaseURL (ADR-023)
 	HTTPAddr                   string
 	AppEnv                     string
 	LogLevel                   string
@@ -36,6 +37,7 @@ func Load() (Config, error) {
 	if cfg.DatabaseURL == "" {
 		return Config{}, errors.New("config: DATABASE_URL is required")
 	}
+	cfg.MigrateDatabaseURL = config.String("MIGRATE_DATABASE_URL", cfg.DatabaseURL)
 	deadline, err := config.PositiveDuration("TRANSFER_DEADLINE", 60*time.Second)
 	if err != nil {
 		return Config{}, err
