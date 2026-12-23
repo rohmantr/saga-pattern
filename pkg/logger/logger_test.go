@@ -2,9 +2,14 @@ package logger
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
+
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+
+	"github.com/rohmantr/saga-pattern/pkg/otelx"
 )
 
 func TestNew(t *testing.T) {
@@ -42,6 +47,26 @@ func TestNew(t *testing.T) {
 	}
 }
 
+// TestContextFields pins that New goes through the otelx handler: the service
+// binaries must get trace_id/span_id/correlation_id without changing call sites.
+func TestContextFields(t *testing.T) {
+	var buf bytes.Buffer
+	l, err := New(&buf, "info")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := otelx.WithTransferID(context.Background(), "transfer-1")
+	ctx = otelx.WithEventID(ctx, "event-1")
+	l.InfoContext(ctx, "hello")
+	var entry map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
+		t.Fatalf("output is not JSON: %v", err)
+	}
+	if entry["correlation_id"] != "transfer-1" || entry["event_id"] != "event-1" {
+		t.Fatalf("context fields missing: %v", entry)
+	}
+}
+
 func TestLevelFiltering(t *testing.T) {
 	var buf bytes.Buffer
 	l, err := New(&buf, "error")
@@ -55,5 +80,35 @@ func TestLevelFiltering(t *testing.T) {
 	l.Error("kept")
 	if !strings.Contains(buf.String(), "kept") {
 		t.Fatalf("error not logged: %s", buf.String())
+	}
+}
+
+// A production-style line inside a span must carry trace_id and span_id, which
+// only happens when call sites use the *Context variants.
+func TestContextLineInsideSpanCarriesTraceFields(t *testing.T) {
+	tp := sdktrace.NewTracerProvider()
+	ctx, span := tp.Tracer("test").Start(context.Background(), "work")
+	defer span.End()
+	ctx = otelx.WithTransferID(ctx, "transfer-1")
+
+	var buf bytes.Buffer
+	l, err := New(&buf, "info")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.InfoContext(ctx, "consumer message failed")
+
+	var entry map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
+		t.Fatalf("output is not JSON: %v", err)
+	}
+	if entry["trace_id"] != span.SpanContext().TraceID().String() {
+		t.Errorf("trace_id = %v, want %s", entry["trace_id"], span.SpanContext().TraceID())
+	}
+	if entry["span_id"] != span.SpanContext().SpanID().String() {
+		t.Errorf("span_id = %v, want %s", entry["span_id"], span.SpanContext().SpanID())
+	}
+	if entry["correlation_id"] != "transfer-1" {
+		t.Errorf("correlation_id = %v, want transfer-1", entry["correlation_id"])
 	}
 }

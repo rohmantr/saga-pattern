@@ -1,0 +1,4 @@
+CREATE DATABASE ledger;
+CREATE DATABASE transfer;
+CREATE DATABASE risk;
+CREATE DATABASE notification;

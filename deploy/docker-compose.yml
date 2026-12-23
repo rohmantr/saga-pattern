@@ -9,11 +9,13 @@ services:
       - "${POSTGRES_PORT:?POSTGRES_PORT is not set}:5432"
     volumes:
       - pgdata:/var/lib/postgresql
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 5s
       timeout: 3s
-      retries: 10
+      retries: 12
+      start_period: 10s
 
   nats:
     image: ${NATS_IMAGE:?NATS_IMAGE is not set}
@@ -23,14 +25,27 @@ services:
       - "${NATS_HTTP_PORT:?NATS_HTTP_PORT is not set}:8222"
     volumes:
       - natsdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8222/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
 
   redis:
     image: ${REDIS_IMAGE:?REDIS_IMAGE is not set}
     ports:
       - "${REDIS_PORT:?REDIS_PORT is not set}:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
 
   minio:
     image: ${MINIO_IMAGE:?MINIO_IMAGE is not set}
+    profiles: ["tier2"]
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER is not set}
@@ -40,9 +55,68 @@ services:
       - "${MINIO_CONSOLE_PORT:?MINIO_CONSOLE_PORT is not set}:9001"
     volumes:
       - miniodata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "mc alias set local http://127.0.0.1:9000 \"$$MINIO_ROOT_USER\" \"$$MINIO_ROOT_PASSWORD\" >/dev/null && mc ready local"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  otel-collector:
+    image: ${OTEL_COLLECTOR_IMAGE:?OTEL_COLLECTOR_IMAGE is not set}
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "${OTEL_HTTP_PORT:?OTEL_HTTP_PORT is not set}:4318"
+      - "${OTEL_GRPC_PORT:?OTEL_GRPC_PORT is not set}:4317"
+    depends_on:
+      - tempo
+
+  tempo:
+    image: ${TEMPO_IMAGE:?TEMPO_IMAGE is not set}
+    command: ["-config.file=/etc/tempo/tempo.yaml"]
+    volumes:
+      - ./tempo.yaml:/etc/tempo/tempo.yaml:ro
+      - tempodata:/var/tempo
+    ports:
+      - "${TEMPO_HTTP_PORT:?TEMPO_HTTP_PORT is not set}:3200"
+
+  prometheus:
+    image: ${PROMETHEUS_IMAGE:?PROMETHEUS_IMAGE is not set}
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/rules:/etc/prometheus/rules:ro
+      - promdata:/prometheus
+    ports:
+      - "${PROMETHEUS_PORT:?PROMETHEUS_PORT is not set}:9090"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - tempo
+
+  grafana:
+    image: ${GRAFANA_IMAGE:?GRAFANA_IMAGE is not set}
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:?GRAFANA_ADMIN_USER is not set}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD is not set}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafanadata:/var/lib/grafana
+    ports:
+      - "${GRAFANA_PORT:?GRAFANA_PORT is not set}:3000"
+    depends_on:
+      - prometheus
+      - tempo
 
   mailpit:
     image: ${MAILPIT_IMAGE:?MAILPIT_IMAGE is not set}
+    profiles: ["tier2"]
     ports:
       - "${MAILPIT_SMTP_PORT:?MAILPIT_SMTP_PORT is not set}:1025"
       - "${MAILPIT_UI_PORT:?MAILPIT_UI_PORT is not set}:8025"
@@ -51,3 +125,6 @@ volumes:
   pgdata:
   natsdata:
   miniodata:
+  tempodata:
+  promdata:
+  grafanadata:

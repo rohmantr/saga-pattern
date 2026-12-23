@@ -1,0 +1,114 @@
+syntax = "proto3";
+
+package bendahara.event.v1;
+
+option go_package = "github.com/rohmantr/saga-pattern/pkg/eventbus/pb";
+
+// Payload untuk event yang dihasilkan transfer-service (TRD v1 Bab 10.3).
+message TransferInitiated {
+  string transfer_id = 1;
+  string user_id = 2;
+  string sender_account_id = 3;
+  string receiver_account_id = 4;
+  int64 amount_minor = 5;         // satuan terkecil rupiah (int64)
+  string currency = 6;
+  string note = 7;
+  string trace_id = 8;
+}
+
+// Payload risiko disetujui oleh risk-stub di M3.
+message RiskApproved {
+  string transfer_id = 1;
+  string decision_id = 2;
+}
+
+message RiskRejected {
+  string transfer_id = 1;
+  string reason_code = 2;
+}
+
+// Payload permintaan hold dari orchestrator ke ledger.
+message LedgerHoldRequested {
+  string transfer_id = 1;
+  string sender_account_id = 2;
+  string receiver_account_id = 3;
+  int64 amount_minor = 4;
+  int64 fee_amount_minor = 5;
+  string expires_at = 6;   // RFC3339 UTC
+  string owner_id = 7;
+}
+
+// Payload konfirmasi hold dari ledger.
+message LedgerFundsHeld {
+  string transfer_id = 1;
+  string hold_id = 2;
+}
+
+// Payload gagal hold dari ledger.
+message LedgerHoldFailed {
+  string transfer_id = 1;
+  string reason = 2;
+}
+
+// Payload permintaan capture dari orchestrator ke ledger.
+message LedgerCaptureRequested {
+  string transfer_id = 1;
+  string receiver_account_id = 2;
+}
+
+// Payload konfirmasi capture dari ledger.
+message LedgerTransferCaptured {
+  string transfer_id = 1;
+  string ledger_tx_id = 2;
+}
+
+// Payload gagal capture dari ledger.
+message LedgerCaptureFailed {
+  string transfer_id = 1;
+  string reason = 2;
+}
+
+// Payload permintaan release dari orchestrator ke ledger.
+message LedgerReleaseRequested {
+  string transfer_id = 1;
+  string reason = 2;
+}
+
+// Payload konfirmasi dana hold dilepas oleh ledger.
+message LedgerFundsReleased {
+  string transfer_id = 1;
+  string hold_id = 2;
+}
+
+// Payload transfer selesai.
+message TransferCompleted {
+  string transfer_id = 1;
+  string sender_account_id = 2;
+  string receiver_account_id = 3;
+  int64 amount_minor = 4;
+  string currency = 5;
+}
+
+// Payload transfer gagal.
+message TransferFailed {
+  string transfer_id = 1;
+  string reason = 2;
+  string failure_reason = 3;
+  string sender_account_id = 4;
+  string receiver_account_id = 5;
+  int64 amount_minor = 6;
+  string currency = 7;
+}
+
+// Payload catatan audit (stub M3; lengkap di M10).
+message AuditRecord {
+  string actor_type = 1;          // USER|ADMIN|SERVICE|SYSTEM|ANONYMOUS
+  string actor_id = 2;
+  string action = 3;
+  string resource_type = 4;
+  string resource_id = 5;
+  string outcome = 6;             // SUCCESS|FAILURE|DENIED
+  string ip = 7;
+  string trace_id = 8;
+  map<string, string> metadata = 9;
+}

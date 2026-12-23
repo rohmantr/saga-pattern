@@ -6,10 +6,26 @@ on:
   pull_request:
 
 jobs:
+  # US-36/BND-027: the small invariant harness must run in CI. It starts real
+  # service processes over Postgres and NATS testcontainers, so it is a
+  # separate job with its own timeout rather than part of the fast test job.
+  invariants:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Run invariant harness (200 transfers, seed 42)
+        run: make invariants
+
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -17,8 +33,29 @@ jobs:
         run: test -z "$(gofmt -l .)"
       - name: Vet
         run: go vet ./...
+      - name: Build
+        run: go build ./...
+      - name: Verify sqlc generated code (ledger + transfer)
+        run: |
+          make sqlc
+          git diff --exit-code
+          untracked=$(git status --porcelain -- services/ledger/internal/adapter/postgres/sqlc services/transfer/internal/adapter/postgres/sqlc)
+          if [ -n "$untracked" ]; then
+            echo "sqlc produced untracked generated files:" >&2
+            echo "$untracked" >&2
+            exit 1
+          fi
       - name: Test
         run: go test -race -coverprofile=coverage.out ./...
+      - name: Guards (float money, metric label cardinality)
+        run: tools/guards.sh
+      - name: Validate compose
+        run: docker compose -f deploy/docker-compose.yml --env-file .env.example config -q
+      - name: Promtool check rules
+        run: |
+          docker run --rm --entrypoint promtool \
+            -v "$PWD/deploy/prometheus/rules:/rules:ro" \
+            prom/prometheus:v3.5.0 check rules /rules/payflow.yml
       - name: Lint
         run: |
           go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
@@ -27,3 +64,25 @@ jobs:
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
           govulncheck ./...
+      - name: Security scan
+        run: |
+          go install github.com/securego/gosec/v2/cmd/gosec@latest
+          gosec -quiet -exclude-generated ./...
+      - name: Secret scan
+        run: |
+          go install github.com/zricethezav/gitleaks/v8@latest
+          gitleaks detect --source . --redact --no-banner
+      - name: Setup buf
+        if: hashFiles('buf.yaml') != ''
+        uses: bufbuild/buf-setup-action@v1
+      - name: Buf lint
+        if: hashFiles('buf.yaml') != ''
+        run: buf lint
+      - name: Buf breaking
+        if: hashFiles('buf.yaml') != '' && github.event_name == 'pull_request'
+        run: |
+          if git cat-file -e origin/dev:buf.yaml 2>/dev/null; then
+            buf breaking --against ".git#branch=origin/dev"
+          else
+            echo "origin/dev has no buf.yaml; skipping breaking check"
+          fi
