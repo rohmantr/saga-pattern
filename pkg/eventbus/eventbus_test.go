@@ -127,3 +127,31 @@ func TestStreamsPublishConsumeAndHeaders(t *testing.T) {
 		t.Errorf("amount = %d, want 50000", payload.GetAmountMinor())
 	}
 }
+
+func TestLoadConfigReadsNATSCredentials(t *testing.T) {
+	t.Setenv("NATS_USER", "riskd")
+	t.Setenv("NATS_PASSWORD", "riskd_local")
+	cfg, err := eventbus.LoadConfig()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.NATSUser != "riskd" || cfg.NATSPassword != "riskd_local" {
+		t.Errorf("credentials = %q/%q", cfg.NATSUser, cfg.NATSPassword)
+	}
+}
+
+func TestConnectWithCredentials(t *testing.T) {
+	url := testdb.NATS(t)
+	nc, err := eventbus.ConnectWithCredentials(context.Background(), url, "svc", "secret")
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer nc.Close()
+
+	// Empty credentials keep the old unauthenticated behavior.
+	anon, err := eventbus.ConnectWithCredentials(context.Background(), url, "", "")
+	if err != nil {
+		t.Fatalf("anonymous connect: %v", err)
+	}
+	defer anon.Close()
+}
