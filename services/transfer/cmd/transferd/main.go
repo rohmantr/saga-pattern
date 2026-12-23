@@ -10,7 +10,6 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
@@ -71,14 +70,14 @@ func run() error {
 	if err := pool.Ping(ctx); err != nil {
 		return fmt.Errorf("db ping: %w", err)
 	}
-	if err := migrations.Up(cfg.DatabaseURL); err != nil {
+	if err := migrations.Up(cfg.MigrateDatabaseURL); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 
 	store := postgres.New(pool)
 	svc := app.New(store, cfg.TransferDeadline, cfg.IdempotencyTTL)
 
-	nc, err := eventbus.Connect(ctx, cfg.EventBus.NATSURL)
+	nc, err := eventbus.ConnectWithCredentials(ctx, cfg.EventBus.NATSURL, cfg.EventBus.NATSUser, cfg.EventBus.NATSPassword)
 	if err != nil {
 		return err
 	}
@@ -128,11 +127,7 @@ func run() error {
 	mux.Handle("/metrics", metrics.Handler())
 	mux.Handle("/", otelhttp.NewHandler(httpapi.New(svc, cfg.AppEnv, pool.Ping), "transfer-api", otelhttp.WithSpanNameFormatter(httpx.SpanNameFormatter)))
 
-	srv := &http.Server{
-		Addr:              cfg.HTTPAddr,
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
-	}
+	srv := httpx.NewServer(cfg.HTTPAddr, httpx.SecurityHeaders(mux))
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.ListenAndServe() }()

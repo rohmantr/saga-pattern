@@ -63,7 +63,11 @@ var Streams = []StreamSpec{
 
 // Config is the eventbus runtime configuration.
 type Config struct {
-	NATSURL       string
+	NATSURL string
+	// NATSUser/NATSPassword authenticate per-service (deploy/nats/nats.conf);
+	// empty keeps the unauthenticated local default.
+	NATSUser      string
+	NATSPassword  string
 	MaxDeliver    int
 	AckWait       time.Duration
 	MaxAckPending int
@@ -86,6 +90,8 @@ func DefaultConfig() Config {
 func LoadConfig() (Config, error) {
 	cfg := DefaultConfig()
 	cfg.NATSURL = config.String("NATS_URL", "")
+	cfg.NATSUser = config.String("NATS_USER", "")
+	cfg.NATSPassword = config.String("NATS_PASSWORD", "")
 
 	maxDeliver, err := config.Int("JETSTREAM_MAX_DELIVER", cfg.MaxDeliver)
 	if err != nil {
@@ -127,17 +133,27 @@ func LoadConfig() (Config, error) {
 
 // Connect returns a NATS connection, or nil when url is empty (degraded mode).
 func Connect(ctx context.Context, url string) (*nats.Conn, error) {
+	return ConnectWithCredentials(ctx, url, "", "")
+}
+
+// ConnectWithCredentials is Connect with optional NATS_USER/NATS_PASSWORD;
+// empty credentials keep the unauthenticated behavior of local dev.
+func ConnectWithCredentials(ctx context.Context, url, user, password string) (*nats.Conn, error) {
 	if url == "" {
 		return nil, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	nc, err := nats.Connect(url,
+	opts := []nats.Option{
 		nats.Name("saga-pattern"),
-		nats.Timeout(5*time.Second),
-		nats.ReconnectWait(2*time.Second),
-	)
+		nats.Timeout(5 * time.Second),
+		nats.ReconnectWait(2 * time.Second),
+	}
+	if user != "" {
+		opts = append(opts, nats.UserInfo(user, password))
+	}
+	nc, err := nats.Connect(url, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("eventbus: connect nats: %w", err)
 	}

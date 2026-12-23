@@ -19,12 +19,13 @@ services:
 
   nats:
     image: ${NATS_IMAGE:?NATS_IMAGE is not set}
-    command: ["-m", "8222", "--jetstream", "--store_dir", "/data"]
+    command: ["-c", "/etc/nats/nats.conf"]
     ports:
       - "${NATS_PORT:?NATS_PORT is not set}:4222"
       - "${NATS_HTTP_PORT:?NATS_HTTP_PORT is not set}:8222"
     volumes:
       - natsdata:/data
+      - ./nats/nats.conf:/etc/nats/nats.conf:ro
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8222/healthz"]
       interval: 5s
@@ -120,6 +121,118 @@ services:
     ports:
       - "${MAILPIT_SMTP_PORT:?MAILPIT_SMTP_PORT is not set}:1025"
       - "${MAILPIT_UI_PORT:?MAILPIT_UI_PORT is not set}:8025"
+
+  # Tier 1 services (profile "app"): distroless, non-root, read-only rootfs.
+  # Migrations run as the owner (MIGRATE_DATABASE_URL); runtime uses *_svc.
+  ledgerd:
+    profiles: ["app"]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        SERVICE: ledgerd
+    image: payflow/ledgerd:${IMAGE_TAG:-local}
+    read_only: true
+    tmpfs: ["/tmp"]
+    environment:
+      DATABASE_URL: postgres://ledger_svc:${LEDGER_SVC_PASSWORD:?LEDGER_SVC_PASSWORD is not set}@postgres:5432/ledger?sslmode=disable
+      MIGRATE_DATABASE_URL: postgres://${POSTGRES_USER:?POSTGRES_USER is not set}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set}@postgres:5432/ledger?sslmode=disable
+      NATS_URL: nats://nats:4222
+      NATS_USER: ledgerd
+      NATS_PASSWORD: ${NATS_LEDGERD_PASSWORD:?NATS_LEDGERD_PASSWORD is not set}
+      # Reconciliation stays off: ledger_svc has no grant on the transfer DB.
+      TRANSFER_DATABASE_URL: ""
+      APP_ENV: ${APP_ENV:-dev}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    ports:
+      - "${LEDGER_HTTP_PORT:-8081}:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+
+  transferd:
+    profiles: ["app"]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        SERVICE: transferd
+    image: payflow/transferd:${IMAGE_TAG:-local}
+    read_only: true
+    tmpfs: ["/tmp"]
+    environment:
+      DATABASE_URL: postgres://transfer_svc:${TRANSFER_SVC_PASSWORD:?TRANSFER_SVC_PASSWORD is not set}@postgres:5432/transfer?sslmode=disable
+      MIGRATE_DATABASE_URL: postgres://${POSTGRES_USER:?POSTGRES_USER is not set}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set}@postgres:5432/transfer?sslmode=disable
+      NATS_URL: nats://nats:4222
+      NATS_USER: transferd
+      NATS_PASSWORD: ${NATS_TRANSFERD_PASSWORD:?NATS_TRANSFERD_PASSWORD is not set}
+      APP_ENV: ${APP_ENV:-dev}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    ports:
+      - "${TRANSFER_HTTP_PORT:-8082}:8082"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+
+  riskd:
+    profiles: ["app"]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        SERVICE: riskd
+    image: payflow/riskd:${IMAGE_TAG:-local}
+    read_only: true
+    tmpfs: ["/tmp"]
+    environment:
+      DATABASE_URL: postgres://risk_svc:${RISK_SVC_PASSWORD:?RISK_SVC_PASSWORD is not set}@postgres:5432/risk?sslmode=disable
+      MIGRATE_DATABASE_URL: postgres://${POSTGRES_USER:?POSTGRES_USER is not set}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set}@postgres:5432/risk?sslmode=disable
+      NATS_URL: nats://nats:4222
+      NATS_USER: riskd
+      NATS_PASSWORD: ${NATS_RISKD_PASSWORD:?NATS_RISKD_PASSWORD is not set}
+      APP_ENV: ${APP_ENV:-dev}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    ports:
+      - "${RISK_HTTP_PORT:-8083}:8083"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+
+  notificationd:
+    profiles: ["app"]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        SERVICE: notificationd
+    image: payflow/notificationd:${IMAGE_TAG:-local}
+    read_only: true
+    tmpfs: ["/tmp"]
+    environment:
+      DATABASE_URL: postgres://notification_svc:${NOTIFICATION_SVC_PASSWORD:?NOTIFICATION_SVC_PASSWORD is not set}@postgres:5432/notification?sslmode=disable
+      MIGRATE_DATABASE_URL: postgres://${POSTGRES_USER:?POSTGRES_USER is not set}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set}@postgres:5432/notification?sslmode=disable
+      NATS_URL: nats://nats:4222
+      NATS_USER: notificationd
+      NATS_PASSWORD: ${NATS_NOTIFICATIOND_PASSWORD:?NATS_NOTIFICATIOND_PASSWORD is not set}
+      APP_ENV: ${APP_ENV:-dev}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    ports:
+      - "${NOTIFICATION_HTTP_PORT:-8084}:8084"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
 
 volumes:
   pgdata:

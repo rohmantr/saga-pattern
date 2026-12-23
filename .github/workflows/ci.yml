@@ -86,3 +86,22 @@ jobs:
           else
             echo "origin/dev has no buf.yaml; skipping breaking check"
           fi
+
+  # BND-028: images are distroless/non-root; Trivy fails on HIGH/CRITICAL
+  # findings in the base image or the Go binary, ignoring unfixed ones.
+  trivy:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [ledgerd, transferd, riskd, notificationd]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build ${{ matrix.service }}
+        run: docker build --build-arg SERVICE=${{ matrix.service }} -f deploy/Dockerfile -t payflow/${{ matrix.service }}:ci .
+      - name: Scan ${{ matrix.service }}
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.66.0 image \
+            --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed \
+            payflow/${{ matrix.service }}:ci
