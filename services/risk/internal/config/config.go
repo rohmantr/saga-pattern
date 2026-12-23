@@ -9,12 +9,13 @@ import (
 )
 
 type Config struct {
-	DatabaseURL string
-	HTTPAddr    string
-	AppEnv      string
-	LogLevel    string
-	EventBus    eventbus.Config
-	Outbox      outbox.Config
+	DatabaseURL        string
+	MigrateDatabaseURL string // owner role for migrations; empty falls back to DatabaseURL (ADR-023)
+	HTTPAddr           string
+	AppEnv             string
+	LogLevel           string
+	EventBus           eventbus.Config
+	Outbox             outbox.Config
 }
 
 func Load() (Config, error) {
@@ -27,6 +28,7 @@ func Load() (Config, error) {
 	if cfg.DatabaseURL == "" {
 		return Config{}, errors.New("config: DATABASE_URL is required")
 	}
+	cfg.MigrateDatabaseURL = config.String("MIGRATE_DATABASE_URL", cfg.DatabaseURL)
 
 	ebCfg, err := eventbus.LoadConfig()
 	if err != nil {
